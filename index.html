@@ -43,7 +43,7 @@
     <div class="hd">
         <div class="hd-title">
             <svg class="hd-logo" aria-hidden="true"><use href="#logo-mydiag"/></svg>
-            MyDiag - DPE <span class="hd-version" id="hd-version">v9.9.1</span>
+            MyDiag - DPE <span class="hd-version" id="hd-version">v9.9.2</span>
         </div>
         <div style="display:flex; align-items:center; gap:12px;">
             <div id="voyant-save" class="voyant" title="État de la sauvegarde"></div>
@@ -418,12 +418,19 @@
                 <input type="number" inputmode="decimal" step="any" class="calc-input" id="calc-L" placeholder="L (Façade)" style="border-left:4px solid #0D9488;" oninput="runCalc()">
                 <input type="number" inputmode="decimal" step="any" class="calc-input" id="calc-l" placeholder="l (Pignon)" style="border-left:4px solid #F59E0B;" oninput="runCalc()">
                 <input type="number" inputmode="decimal" step="any" class="calc-input" id="calc-h" placeholder="h (Sablière)" style="border-left:4px solid #3B82F6;" oninput="runCalc()">
-                <input type="number" inputmode="decimal" step="any" class="calc-input" id="calc-H" placeholder="H (Faîtage)" style="border-left:4px solid #16A34A;" oninput="runCalc()">
+                <input type="number" inputmode="decimal" step="any" class="calc-input" id="calc-H" placeholder="H (Haut. max)" style="border-left:4px solid #16A34A;" oninput="runCalc()">
                 <input type="number" inputmode="decimal" step="any" class="calc-input" id="calc-proj" placeholder="Proj. Rampant" style="border-left:4px solid #8B5CF6; grid-column: span 2;" oninput="runCalc()">
             </div>
 
+            <div id="calc-alerte" style="display:none; background:var(--warn-l); color:#92400E; border:1px solid #FDE68A; padding:10px 12px; border-radius:8px; font-size:12px; line-height:1.5;"></div>
+
             <div id="calc-res" style="display:none; background:#F8FAFC; padding:12px; border-radius:8px; border:1px solid var(--bor); font-size:13px;">
                 <div style="font-size:11px; color:#64748b; margin-bottom:10px; text-transform:uppercase; font-weight:800; letter-spacing:0.5px;">Résultats des surfaces :</div>
+
+                <div style="display:flex; justify-content:space-between; margin-bottom:8px; align-items:center; padding-bottom:8px; border-bottom:1px dashed var(--bor);">
+                    <span>Emprise au sol <span style="font-size:10px;color:var(--tx2); font-weight:bold;">(L × l)</span>:</span>
+                    <b id="res-sol" style="font-size:14px;"></b>
+                </div>
 
                 <div style="display:flex; justify-content:space-between; margin-bottom:8px; align-items:center;">
                     <span>Façade <span style="font-size:10px;color:var(--tx2); font-weight:bold;">(L × h)</span>:</span>
@@ -925,7 +932,7 @@
 
         <div style="margin-top:24px; padding:20px; background:var(--tx); border-radius:16px; text-align:center;">
             <div style="color:white; font-weight:700; font-size:15px;">Prêt à révolutionner vos diagnostics ?</div>
-            <div style="color:#94A3B8; font-size:12px; margin-top:5px;">Version <span id="aide-version">9.9.1</span> • L'outil pensé pour le terrain.</div>
+            <div style="color:#94A3B8; font-size:12px; margin-top:5px;">Version <span id="aide-version">9.9.2</span> • L'outil pensé pour le terrain.</div>
         </div>
     </div>
 

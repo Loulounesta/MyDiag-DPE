@@ -190,8 +190,8 @@ const Plateforme = {
 /* ==========================================================================
    2. PERSISTANCE
    ========================================================================== */
-const APP_VERSION = '9.9.1';
-const CACHE_VERSION = 'mydiag-v9-9-1'; // doit rester égal à CACHE dans sw.js
+const APP_VERSION = '9.9.2';
+const CACHE_VERSION = 'mydiag-v9-9-2'; // doit rester égal à CACHE dans sw.js
 const CLE_DB = 'mydiag_v9';
 const CLE_DB_ANCIENNE = 'mydiag_v8_10';
 const DELAI_SAUVEGARDE = 500;
@@ -2985,13 +2985,24 @@ function renderBIM() {
    ========================================================================== */
 function runCalc() {
     const L = parseFloat($('calc-L').value), l = parseFloat($('calc-l').value), h = parseFloat($('calc-h').value), H = parseFloat($('calc-H').value), proj = parseFloat($('calc-proj').value) || 0;
-    const resDiv = $('calc-res');
-    if (isNaN(L) || isNaN(l) || isNaN(h) || isNaN(H) || L <= 0 || l <= 0 || h < 0 || H <= 0 || proj < 0 || H < h || (proj * 2) > l) { resDiv.style.display = 'none'; return; }
+    const resDiv = $('calc-res'), alerte = $('calc-alerte');
+    // Des cotes qui ne tiennent pas ensemble font disparaître les résultats : autant
+    // dire laquelle, sinon l'écran se vide et l'outil paraît cassé.
+    const refuser = motif => {
+        if (alerte) { alerte.innerHTML = motif; alerte.style.display = motif ? 'block' : 'none'; }
+        resDiv.style.display = 'none';
+    };
+    if (isNaN(L) || isNaN(l) || isNaN(h) || isNaN(H)) return refuser('');   // saisie en cours
+    if (L <= 0 || l <= 0 || h < 0 || H <= 0 || proj < 0) return refuser('Toutes les cotes doivent être positives.');
+    if (H < h) return refuser(`La hauteur maximale <b>H = ${H} m</b> ne peut pas être inférieure à la sablière <b>h = ${h} m</b>.`);
+    if (proj * 2 > l) return refuser(`Deux pentes de <b>${proj} m</b> de projection demandent au moins <b>${(proj * 2).toFixed(2)} m</b> de pignon, or vous avez saisi <b>l = ${l} m</b>.<br>Soit la projection est trop grande, soit la largeur du pignon est à corriger. Si les deux pentes se rejoignent en faîtage, sans plafond plat, la projection vaut la moitié du pignon : <b>${(l / 2).toFixed(2)} m</b>.`);
+    refuser('');
     const l_plat = Math.max(l - 2 * proj, 0);
     const sMur = L * h, sPig = (l * h) + (((l + l_plat) / 2) * (H - h)), hyp = Math.hypot(H - h, proj), sRamp = L * hyp, sPlat = L * l_plat;
     let sHabitable = 0;
     if (H < 1.80) sHabitable = 0; else if (h >= 1.80) sHabitable = L * l; else { const x_180 = (1.80 - h) * (proj / (H - h)); sHabitable = L * (l - 2 * x_180); }
     lastCalc = { sMur: sMur.toFixed(2), sPig: sPig.toFixed(2), sRamp: sRamp.toFixed(2), sPlat: sPlat.toFixed(2), sHab: sHabitable.toFixed(2) };
+    $('res-sol').textContent = (L * l).toFixed(2) + ' m²';
     $('res-mur').textContent = lastCalc.sMur + ' m²'; $('res-pig').textContent = lastCalc.sPig + ' m²'; $('res-ramp').textContent = lastCalc.sRamp + ' m²'; $('res-plat').textContent = lastCalc.sPlat + ' m²'; $('res-shab').textContent = lastCalc.sHab + ' m²';
     $('row-calc-plat').style.display = l_plat > 0 ? 'flex' : 'none'; resDiv.style.display = 'block';
 }
@@ -3008,7 +3019,7 @@ function addCalc(type) {
     if (!curAppt) curAppt = 'copro';
     const el = { id: Date.now(), aid: curAppt, nivInt: curNivInt };
     if (type === 'mur') { Object.assign(el, { mat: 'Inconnu', ori: '', donne: 'Extérieur', l: $('calc-L').value, h: $('calc-h').value, ep: '', isoEp: '', doub: 'ABSENT', iso: 'Non' }); db.murs.push(el); toast('Mur Façade ajouté. Modifiez-le ✏️'); }
-    else if (type === 'pig') { const l = $('calc-l').value; Object.assign(el, { mat: 'Inconnu', ori: '', donne: 'Extérieur', l, h: (parseFloat(lastCalc.sPig) / parseFloat(l)).toFixed(2), ep: '', isoEp: '', doub: 'ABSENT', iso: 'Non' }); db.murs.push(el); toast('Mur Pignon ajouté. Modifiez-le ✏️'); }
+    else if (type === 'pig') { const l = $('calc-l').value; Object.assign(el, { mat: 'Inconnu', ori: '', donne: 'Extérieur', l, h: (parseFloat(lastCalc.sPig) / parseFloat(l)).toFixed(3), ep: '', isoEp: '', doub: 'ABSENT', iso: 'Non' }); db.murs.push(el); toast('Mur Pignon ajouté. Modifiez-le ✏️'); }
     else if (type === 'ramp') { Object.assign(el, { type: 'Combles aménagés sous rampants', donne: 'Extérieur', s: lastCalc.sRamp, iso: 'Non', isoEp: '' }); db.plfs.push(el); toast('Plafond rampant ajouté. Modifiez-le ✏️'); }
     else if (type === 'plat') { Object.assign(el, { type: 'Inconnu', donne: 'Combles perdus', s: lastCalc.sPlat, iso: 'Non', isoEp: '' }); db.plfs.push(el); toast('Plafond plat ajouté. Modifiez-le ✏️'); }
     sauvegarderLocal(); renderElementsList(type === 'mur' || type === 'pig' ? 'murs' : 'plfs');
