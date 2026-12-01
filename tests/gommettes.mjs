@@ -20,7 +20,7 @@ const U = process.env.MYDIAG_URL || 'http://127.0.0.1:8765/index.html';
 const sauvegardeEcrite = () => page.waitForFunction(() => !saveEnAttente && !saveTimer, null, { timeout: 5000 });
 
 await page.goto(U);
-await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 5);
+await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 6);
 await page.evaluate(async () => {
   await localforage.setItem('mydiag_v9', { copro: { ref: 'G1', nom: 'Gommettes' }, docs: [], vmc: {}, chaufCol: {}, ecsCol: {},
     appts: [{ id: 'a1', num: 'E01', type: 1, hsp: '2.50' }], chaufs: [], ecss: [], murs: [], modelesFens: [], portes: [], plfs: [], plas: [],
@@ -31,10 +31,10 @@ await page.evaluate(async () => {
     calques: {} });
 });
 await page.reload();
-await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 5);
+await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 6);
 
 console.log('1. Gommettes sur le plan des pièces');
-await page.click('.nav-zone[data-zone="dossier"]'); await page.click('.nav-vue[data-vue="pieces"]');
+await page.click('.nav-zone[data-zone="plans"]'); await page.click('.nav-vue[data-vue="pieces"]');
 await page.selectOption('#pie-target', 'a1');
 await page.waitForTimeout(300);
 check(await page.locator('#plan-container').isVisible(), 'plan des pièces affiché');
@@ -134,18 +134,18 @@ check((await page.locator('#cal-gommettes').innerText()).includes('1 / 2 posée'
 console.log('7. Persistance et exports');
 await sauvegardeEcrite();
 await page.reload();
-await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 5);
+await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 6);
 check(await page.evaluate(() => !!db.fens[0].posCal && !!db.fens[0].posPlan), 'positions conservées après rechargement');
-await page.click('.nav-zone[data-zone="synthese"]');
+await page.click('.nav-zone[data-zone="fenetres"]'); await page.click('.nav-vue[data-vue="recapfen"]');
 await page.waitForTimeout(300);
 check((await page.locator('.recap-ligne').first().innerText()).includes('repérée sur plan'), 'récap signale les fenêtres repérées');
-await page.click('.nav-zone[data-zone="plus"]'); await page.click('.nav-vue[data-vue="export"]');
-const [dl] = await Promise.all([page.waitForEvent('download'), page.click('text=Export Excel')]);
+await page.click('.nav-zone[data-zone="export"]'); await page.click('.nav-vue[data-vue="export"]');
+const [dl] = await Promise.all([page.waitForEvent('download'), page.evaluate(() => { exportExcel(); })]);
 check(dl.suggestedFilename().endsWith('.xlsx'), 'export Excel généré');
 
 console.log('8. Lot sans fenêtre');
 await page.evaluate(async () => { db.appts.push({ id: 'a2', num: 'E02', type: 1 }); db.pieces.push({ id: 3, aid: 'a2', nivInt: 0, nom: 'Studio', l: '4', larg: '4', rot: 0, x: 0, y: 0 }); sauvegarderLocal(); });
-await page.click('.nav-zone[data-zone="dossier"]'); await page.click('.nav-vue[data-vue="pieces"]');
+await page.click('.nav-zone[data-zone="plans"]'); await page.click('.nav-vue[data-vue="pieces"]');
 await page.selectOption('#pie-target', 'a2');
 await page.waitForTimeout(300);
 await page.click('#plan-btn-gom');

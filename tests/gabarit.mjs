@@ -14,7 +14,7 @@ const page = await (await browser.newContext({ viewport: { width: 390, height: 8
 page.on('console', m => { if (m.type() === 'error') erreurs.push('console: ' + m.text()); });
 page.on('pageerror', e => erreurs.push('pageerror: ' + e.message));
 await page.goto(process.env.MYDIAG_URL || 'http://127.0.0.1:8765/index.html');
-await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 5);
+await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 6);
 // Un lot avec deux pièces mesurées sur le terrain
 await page.evaluate(async () => {
   await localforage.setItem('mydiag_v9', { copro: { ref: 'G1', nom: 'Gabarit' }, docs: [], vmc: {}, chaufCol: {}, ecsCol: {},
@@ -22,8 +22,8 @@ await page.evaluate(async () => {
     pieces: [{ id: 1, aid: 'a1', nivInt: 0, nom: 'Séjour', l: '5', larg: '4', rot: 0, x: 0, y: 0 },
              { id: 2, aid: 'a1', nivInt: 0, nom: 'Cuisine', l: '3', larg: '2.5', rot: 0, x: 5, y: 0 }], calques: {} });
 });
-await page.reload(); await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 5);
-await page.click('.nav-zone[data-zone="dossier"]'); await page.click('.nav-vue[data-vue="calque"]');
+await page.reload(); await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 6);
+await page.click('.nav-zone[data-zone="plans"]'); await page.click('.nav-vue[data-vue="calque"]');
 await page.selectOption('#cal-target', 'a1');
 const [ch] = await Promise.all([page.waitForEvent('filechooser'), page.click('#cal-vide button:has-text("Charger")')]);
 await ch.setFiles(SP + '/plan-test.pdf');
@@ -166,8 +166,8 @@ await page.waitForTimeout(300);
 check((await page.locator('#sys-toast').innerText()).includes('identique'), 'validation : concordance confirmée');
 
 console.log('7. Persistance');
-await page.reload(); await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 5);
-await page.click('.nav-zone[data-zone="dossier"]'); await page.click('.nav-vue[data-vue="calque"]');
+await page.reload(); await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 6);
+await page.click('.nav-zone[data-zone="plans"]'); await page.click('.nav-vue[data-vue="calque"]');
 await page.selectOption('#cal-target', 'a1');
 await page.waitForFunction(() => cal.img !== null, null, { timeout: 15000 });
 check(await page.evaluate(() => cal.gabarit && cal.gabarit.nom) === 'Cuisine', 'gabarit retrouvé après rechargement');

@@ -20,7 +20,7 @@ const U = process.env.MYDIAG_URL || 'http://127.0.0.1:8765/index.html';
 const sauvegardeEcrite = () => page.waitForFunction(() => !saveEnAttente && !saveTimer, null, { timeout: 5000 });
 
 await page.goto(U);
-await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 5);
+await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 6);
 // Deux pièces en L : le contour donne six façades d'orientations distinctes.
 await page.evaluate(async () => {
   await localforage.setItem('mydiag_v9', { copro: { ref: 'M1', nom: 'Murs' }, docs: [], vmc: {}, chaufCol: {}, ecsCol: {},
@@ -33,10 +33,10 @@ await page.evaluate(async () => {
     calques: {} });
 });
 await page.reload();
-await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 5);
+await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 6);
 
 console.log('1. Les murs générés retiennent leur position');
-await page.click('.nav-zone[data-zone="dossier"]'); await page.click('.nav-vue[data-vue="pieces"]');
+await page.click('.nav-zone[data-zone="plans"]'); await page.click('.nav-vue[data-vue="pieces"]');
 await page.selectOption('#pie-target', 'a1');
 await page.waitForTimeout(300);
 const murs = await page.evaluate(() => {
@@ -130,7 +130,7 @@ check(avec > sans + 150, `mur de la gommette sélectionnée mis en évidence (${
 await page.evaluate(id => { db.fens[0].murId = id; sauvegarderLocal(); dessinerPlanPieces(); }, memoire);
 
 console.log('7. Le formulaire reflète le rattachement');
-await page.click('.nav-zone[data-zone="parois"]'); await page.click('.nav-vue[data-vue="fen"]');
+await page.click('.nav-zone[data-zone="fenetres"]'); await page.click('.nav-vue[data-vue="fen"]');
 await page.selectOption('#fen-target', 'a1');
 await page.waitForTimeout(300);
 await page.click('#list-fens .item-row:has-text("F1") [data-act="editerParoi"]');
@@ -138,7 +138,7 @@ await page.waitForTimeout(300);
 check(String(await page.inputValue('#f-mur')) === String(murOuest.id), 'le mur déduit du plan est présélectionné dans le formulaire');
 const optionsMur = await page.locator('#f-mur option').allInnerTexts();
 check(optionsMur.filter(t => t.includes('📐')).length === 6, 'les murs situés sur un plan sont signalés dans la liste');
-check((await page.locator('#vw-fen').innerText()).includes('Mur percé'), 'le champ mur est nommé « Mur percé »');
+check((await page.locator('#vw-fen').innerText()).includes('Mur (facultatif)'), 'le champ mur est nommé « Mur (facultatif) »');
 check((await page.locator('#vw-fen').innerText()).includes('Pièce (facultatif)'), 'la pièce est annoncée facultative');
 const ordre = await page.evaluate(() => {
   const html = document.getElementById('vw-fen').innerHTML;
@@ -149,7 +149,7 @@ check((await page.locator('#list-fens .item-row:has-text("F1")').innerText()).in
 await page.click('#ab-cancel');
 
 console.log('8. Rattachement sur un plan décalqué');
-await page.click('.nav-zone[data-zone="dossier"]'); await page.click('.nav-vue[data-vue="calque"]');
+await page.click('.nav-zone[data-zone="plans"]'); await page.click('.nav-vue[data-vue="calque"]');
 await page.selectOption('#cal-target', 'a1');
 const [ch] = await Promise.all([page.waitForEvent('filechooser'), page.click('#cal-vide button:has-text("Charger")')]);
 await ch.setFiles(SP + '/plan-test.pdf');
@@ -177,11 +177,11 @@ check(await page.evaluate(() => !!db.fens[1].posCal), 'position retenue sur le c
 console.log('9. Persistance et export');
 await sauvegardeEcrite();
 await page.reload();
-await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 5);
+await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 6);
 check(await page.evaluate(() => db.murs.filter(m => m.seg).length) === 10, 'les segments des murs survivent au rechargement');
 check(String(await page.evaluate(() => db.fens[0].murId)) === String(murOuest.id), 'le rattachement de F1 est conservé');
-await page.click('.nav-zone[data-zone="plus"]'); await page.click('.nav-vue[data-vue="export"]');
-const [dl] = await Promise.all([page.waitForEvent('download'), page.click('text=Dossier de plans (PDF)')]);
+await page.click('.nav-zone[data-zone="export"]'); await page.click('.nav-vue[data-vue="export"]');
+const [dl] = await Promise.all([page.waitForEvent('download'), page.evaluate(() => { exportPdfPlans(); })]);
 check(dl.suggestedFilename().endsWith('.pdf'), 'export PDF des plans généré');
 
 await brancherToasts();   // le rechargement de l'étape 9 a remis la page à neuf
@@ -196,7 +196,7 @@ await page.evaluate(async () => {
   db.fens.push({ id: 31, aid: 'a2', nivInt: 0, nom: 'F9', ori: 'Nord', type: 'Fenêtres battantes', mat: 'Menuiserie PVC', vit: 'Double vitrage vertical', fer: 'Absence', l: '100', h: '120', nb: '1', motifs: '1', surf: '1.200' });
   sauvegarderLocal();
 });
-await page.click('.nav-zone[data-zone="dossier"]'); await page.click('.nav-vue[data-vue="pieces"]');
+await page.click('.nav-zone[data-zone="plans"]'); await page.click('.nav-vue[data-vue="pieces"]');
 await page.selectOption('#pie-target', 'a2');
 await page.waitForTimeout(400);
 check(await page.evaluate(() => mursTraces('pieces').length) === 0, 'aucun de ces murs ne porte de segment');
@@ -220,7 +220,7 @@ const manque = (await messages()).filter(m => m.includes('aucun mur'));
 check(manque.some(m => m.includes('Sud')), `le message dit ce qui manque : « ${manque.join(' | ')} »`);
 
 console.log('12. Repère 📐 dans la liste des murs');
-await page.click('.nav-zone[data-zone="parois"]'); await page.click('.nav-vue[data-vue="fen"]');
+await page.click('.nav-zone[data-zone="fenetres"]'); await page.click('.nav-vue[data-vue="fen"]');
 await page.selectOption('#fen-target', 'a2');
 await page.waitForTimeout(300);
 await page.click('#list-fens .item-row:has-text("F9") [data-act="editerParoi"]');

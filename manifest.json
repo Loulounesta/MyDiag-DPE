@@ -1,7 +1,7 @@
 {
-  "name": "MyDiag-DPE",
+  "name": "MyDiag Terrain",
   "short_name": "MyDiag",
-  "description": "Relevé terrain pour DPE collectif",
+  "description": "Relevé terrain : fenêtres, surfaces, plans et photos d’équipements",
   "start_url": ".",
   "scope": ".",
   "display": "standalone",

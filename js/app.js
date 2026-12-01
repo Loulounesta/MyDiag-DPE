@@ -1,19 +1,22 @@
 /* ==========================================================================
-   MyDiag-DPE — application (v9.0)
+   MyDiag Terrain — application (v10)
+   Refonte autour de quatre usages de terrain : fenêtres, surfaces, plans
+   (trois méthodes) et photos d'équipements, plus l'export.
    Un seul fichier, sans framework. Sections :
      0. Utilitaires (toast, dialogue, délégation d'événements)
      1. Couche plateforme (fichiers, appareil photo)
      2. Persistance (base + store médias, sauvegarde différée)
      3. Navigation (zones, sous-vues, historique)
-     4. Référentiels ADN
-     5. Copropriété et documents
-     6. Appartements (rendu par carte)
-     7. Parois (formulaires, barre d'action, listes, croquis)
-     8. Mode bureau
-     9. Synthèse (schéma bâtiment, totaux)
-    10. Calculatrice géométrique
-    11. Export / import / e-mails
-    12. Démarrage
+     4. Listes de saisie (menuiseries, parois)
+     5. Dossier (nom, référence) et documents
+     6. Lots (facultatifs)
+     7. Fenêtres et parois (formulaires, barre d'action, listes, croquis des murs)
+     8. Surfaces habitables
+     9. Totaux
+    10. Calculatrice sous combles
+    11. Photos d'équipements
+    12. Export / import
+    13. Démarrage
    ========================================================================== */
 'use strict';
 
@@ -157,7 +160,7 @@ document.addEventListener('keydown', e => {
     if (e.key !== 'Enter') return;
     const el = e.target; if (!(el instanceof HTMLInputElement)) return;
     if (el.dataset.next) { e.preventDefault(); const n = $(el.dataset.next); if (n) n.focus(); }
-    else if (el.dataset.submit) { e.preventDefault(); if (el.dataset.submit === 'bureau') sauverMurBureau(); else sauverParoi(el.dataset.submit); }
+    else if (el.dataset.submit) { e.preventDefault(); sauverParoi(el.dataset.submit); }
 });
 
 /* ==========================================================================
@@ -190,13 +193,13 @@ const Plateforme = {
 /* ==========================================================================
    2. PERSISTANCE
    ========================================================================== */
-const APP_VERSION = '9.9.2';
-const CACHE_VERSION = 'mydiag-v9-9-2'; // doit rester égal à CACHE dans sw.js
+const APP_VERSION = '10.0.0';
+const CACHE_VERSION = 'mydiag-v10-0-0'; // doit rester égal à CACHE dans sw.js
 const CLE_DB = 'mydiag_v9';
 const CLE_DB_ANCIENNE = 'mydiag_v8_10';
 const DELAI_SAUVEGARDE = 500;
 
-let db = { copro: {}, docs: [], vmc: {}, chaufCol: {}, ecsCol: {}, appts: [], chaufs: [], ecss: [], murs: [], fens: [], modelesFens: [], portes: [], plfs: [], plas: [], pieces: [], calques: {} };
+let db = { copro: {}, docs: [], vmc: {}, chaufCol: {}, ecsCol: {}, appts: [], chaufs: [], ecss: [], murs: [], fens: [], modelesFens: [], portes: [], plfs: [], plas: [], pieces: [], calques: {}, croquis: {}, photos: [] };
 let tempPhotos = { chauf: {}, ecs: {} };
 let expAppts = {};
 const accOuverts = new Set();
@@ -210,7 +213,7 @@ let vueActive = 'accueil';
 let swReady = false;
 
 function normaliserDb() {
-    const defauts = { copro: {}, docs: [], vmc: {}, chaufCol: {}, ecsCol: {}, appts: [], chaufs: [], ecss: [], murs: [], fens: [], modelesFens: [], portes: [], plfs: [], plas: [], pieces: [], calques: {} };
+    const defauts = { copro: {}, docs: [], vmc: {}, chaufCol: {}, ecsCol: {}, appts: [], chaufs: [], ecss: [], murs: [], fens: [], modelesFens: [], portes: [], plfs: [], plas: [], pieces: [], calques: {}, croquis: {}, photos: [] };
     for (const k in defauts) if (db[k] == null) db[k] = defauts[k];
 }
 
@@ -244,11 +247,17 @@ const Medias = {
         const u = this.urls.get(id); if (u) { URL.revokeObjectURL(u); this.urls.delete(id); }
         try { await this.store.removeItem(id); } catch (e) { /* ignoré */ }
     },
-    _champs(cb) {
-        db.docs.forEach(d => cb(d, 'data'));
-        cb(db.chaufCol, 'photo'); cb(db.ecsCol, 'photo');
-        db.chaufs.forEach(c => cb(c, 'photo')); db.ecss.forEach(e => cb(e, 'photo'));
-        db.appts.forEach(a => { if (a.plans) Object.keys(a.plans).forEach(n => cb(a.plans, n)); });
+    // Tous les emplacements où la base référence un média. Le nettoyage ne garde que
+    // ce qui est listé ici, et la sauvegarde JSON n'embarque que cela : un champ
+    // oublié serait effacé au bout de 30 s et absent des backups (cas des calques en v9).
+    _champs(cb, base = db) {
+        (base.docs || []).forEach(d => cb(d, 'data'));
+        if (base.chaufCol) cb(base.chaufCol, 'photo'); if (base.ecsCol) cb(base.ecsCol, 'photo');
+        (base.chaufs || []).forEach(c => cb(c, 'photo')); (base.ecss || []).forEach(e => cb(e, 'photo'));
+        (base.appts || []).forEach(a => { if (a.plans) Object.keys(a.plans).forEach(n => cb(a.plans, n)); });
+        Object.values(base.calques || {}).forEach(c => cb(c, 'media'));
+        Object.values(base.croquis || {}).forEach(c => cb(c, 'media'));
+        (base.photos || []).forEach(p => cb(p, 'media'));
     },
     references() {
         const ids = new Set(); const add = v => { if (this.estId(v)) ids.add(v); };
@@ -266,18 +275,21 @@ const Medias = {
     // Copie profonde de la base avec les médias ré-inlinés (format de backup compatible v8).
     inliner() {
         const copie = JSON.parse(JSON.stringify(db));
-        const conv = (o, k) => { if (this.estId(o[k])) o[k] = this.get(o[k]) || ''; };
-        copie.docs.forEach(d => conv(d, 'data')); conv(copie.chaufCol, 'photo'); conv(copie.ecsCol, 'photo');
-        copie.chaufs.forEach(c => conv(c, 'photo')); copie.ecss.forEach(e => conv(e, 'photo'));
-        copie.appts.forEach(a => { if (a.plans) Object.keys(a.plans).forEach(n => conv(a.plans, n)); });
+        this._champs((o, k) => { if (this.estId(o[k])) o[k] = this.get(o[k]) || ''; }, copie);
         return copie;
     },
-    // Supprime les médias que plus rien ne référence (ignore ceux créés il y a moins de 30 s).
+    // Supprime les médias que plus rien ne référence. Un média récent (< 30 s) ou
+    // tout juste orphelin est épargné : l'« Annuler » d'une suppression doit
+    // retrouver sa photo. Il n'est effacé qu'orphelin depuis plus de 30 s.
+    orphelins: new Map(),
     async nettoyer() {
-        const refs = this.references(); const seuil = Date.now() - 30000;
+        const refs = this.references(); const maintenant = Date.now(); const seuil = maintenant - 30000;
         for (const id of [...this.cache.keys()]) {
-            if (refs.has(id)) continue;
+            if (refs.has(id)) { this.orphelins.delete(id); continue; }
             const t = parseInt(id.split('_')[1], 36); if (!isNaN(t) && t > seuil) continue;
+            if (!this.orphelins.has(id)) { this.orphelins.set(id, maintenant); continue; }
+            if (this.orphelins.get(id) > seuil) continue;
+            this.orphelins.delete(id);
             await this.supprimer(id);
         }
     },
@@ -317,18 +329,21 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 window.addEventListener('pagehide', flushSauvegarde);
 
 /* ==========================================================================
-   3. NAVIGATION — 5 zones, sous-vues segmentées, historique navigateur.
+   3. NAVIGATION — 6 zones, sous-vues segmentées, historique navigateur.
    ========================================================================== */
 const ZONES = [
-    { id: 'accueil', ico: '🏠', lbl: 'Accueil', vues: [{ id: 'accueil', lbl: 'Accueil' }] },
-    { id: 'dossier', ico: '📁', lbl: 'Dossier', vues: [{ id: 'copro', lbl: '🏢 Copro' }, { id: 'appts', lbl: '🚪 Lots' }, { id: 'pieces', lbl: '📐 Pièces' }, { id: 'calque', lbl: '📄 Calque' }] },
-    { id: 'parois', ico: '🧱', lbl: 'Parois', vues: [{ id: 'murs', lbl: '🧱 Murs' }, { id: 'fen', lbl: '🪟 Fenêtres' }, { id: 'portes', lbl: '🚪 Portes' }, { id: 'plafonds', lbl: '🔝 Plafonds' }, { id: 'planchers', lbl: '🔽 Planchers' }] },
-    { id: 'synthese', ico: '📊', lbl: 'Synthèse', vues: [{ id: 'recapfen', lbl: '🪟 Récap fenêtres' }, { id: 'bim', lbl: '🏗️ Schéma' }, { id: 'totaux', lbl: '🧮 Totaux' }] },
-    { id: 'plus', ico: '⋯', lbl: 'Plus', vues: [{ id: 'bureau', lbl: '🖥️ Mode Bureau' }, { id: 'export', lbl: '📤 Export' }, { id: 'aide', lbl: '❓ Aide' }] }
+    { id: 'dossier', ico: '📁', lbl: 'Dossier', vues: [{ id: 'accueil', lbl: 'Dossier' }] },
+    { id: 'fenetres', ico: '🪟', lbl: 'Fenêtres', vues: [{ id: 'fen', lbl: '✏️ Saisie' }, { id: 'recapfen', lbl: '📋 Récapitulatif' }] },
+    { id: 'surfaces', ico: '📏', lbl: 'Surfaces', vues: [{ id: 'surfhab', lbl: '🏠 Habitable' }, { id: 'murs', lbl: '🧱 Murs' }, { id: 'plafonds', lbl: '🔝 Plafonds' }, { id: 'planchers', lbl: '🔽 Planchers' }, { id: 'totaux', lbl: '🧮 Totaux' }] },
+    { id: 'plans', ico: '📐', lbl: 'Plans', vues: [{ id: 'pieces', lbl: '🧩 Pièces' }, { id: 'calque', lbl: '📄 Calque' }, { id: 'croquis', lbl: '✏️ Croquis libre' }] },
+    { id: 'photos', ico: '📷', lbl: 'Photos', vues: [{ id: 'photos', lbl: 'Photos' }] },
+    { id: 'export', ico: '📤', lbl: 'Export', vues: [{ id: 'export', lbl: '📤 Export' }, { id: 'aide', lbl: '❓ Aide' }] }
 ];
 const ZONE_PAR_VUE = {}; ZONES.forEach(z => z.vues.forEach(v => { ZONE_PAR_VUE[v.id] = z.id; }));
 const derniereVueZone = {};
-const VUES_PAROIS = ['murs', 'fen', 'portes', 'plafonds', 'planchers', 'pieces'];
+const VUES_PAROIS = ['murs', 'fen', 'plafonds', 'planchers', 'pieces'];
+// Le croquis libre réutilise l'écran du calque : même canevas, mêmes outils de tracé.
+const VUE_DOM = { croquis: 'calque' };
 
 function construireNavigation() {
     $('nav-zones').innerHTML = ZONES.map(z => `<div class="nav-zone" data-zone="${z.id}" role="button"><span class="nz-ico">${z.ico}</span>${z.lbl}</div>`).join('');
@@ -349,30 +364,44 @@ function goTab(tabId, opts = {}) {
     if (!ZONE_PAR_VUE[tabId]) tabId = 'accueil';
     flushSauvegarde();
     document.querySelectorAll('.vw').forEach(v => v.classList.remove('on'));
-    $('vw-' + tabId).classList.add('on');
+    $('vw-' + (VUE_DOM[tabId] || tabId)).classList.add('on');
     vueActive = tabId; derniereVueZone[ZONE_PAR_VUE[tabId]] = tabId;
     majNavigation();
     if (opts.historique !== false && (!history.state || history.state.vue !== tabId)) history.pushState({ vue: tabId }, '', '#' + tabId);
     if (opts.scroll !== false) window.scrollTo({ top: 0, behavior: 'auto' });
 
-    if (tabId === 'accueil') updateDashboard();
-    if (tabId === 'appts') renderApptsList();
+    if (tabId === 'accueil') { renderLots(); updateDashboard(); }
     if (tabId === 'aide') majStatutHorsLigne();
-    if (tabId === 'calque') ouvrirCalque();
+    if (tabId === 'calque' || tabId === 'croquis') ouvrirCalque(tabId);
     if (tabId === 'recapfen') renderRecapFens();
-    if (tabId === 'bim') renderBIM();
     if (tabId === 'totaux') renderTotauxTable();
-    if (tabId === 'bureau') { renderBureauTarget(); renderBureauList(); }
+    if (tabId === 'surfhab') renderSurfaces();
+    if (tabId === 'photos') renderPhotos();
+    if (tabId === 'export') renderExport();
     if (VUES_PAROIS.includes(tabId)) {
         resetEditParoi(); verifierAptActif(tabId); renderElementsList(tabId);
         if (tabId === 'murs') { drawCroquis(); majResumeIso(); }
         if (tabId === 'fen') { peuplerMursDispo('f-mur', ''); peuplerPiecesDispo('f-piece', ''); }
-        if (tabId === 'portes') { peuplerMursDispo('po-mur', ''); peuplerPiecesDispo('po-piece', ''); }
         if (tabId === 'pieces') { renderChipsPieces(); majApercuPiece(); assemblerPieces(false); if (modePlan === 'gommettes') renderPaletteGommettes('pieces'); dessinerPlanPieces(); }
     }
     majBarreAction();
 }
 window.addEventListener('popstate', e => { goTab((e.state && e.state.vue) || location.hash.replace('#', '') || 'accueil', { historique: false }); });
+
+// Cibles de saisie : « Général » (sans lot) puis les lots. L'identifiant 'copro'
+// est conservé tel quel pour relire les dossiers v9, où il désignait les parties communes.
+const LIBELLE_GENERAL = 'Général (sans lot)';
+function nomCible(aid) {
+    if (!aid || aid === 'copro') return LIBELLE_GENERAL;
+    const a = db.appts.find(x => x.id === aid);
+    return a ? a.num : 'Lot supprimé';
+}
+function optionsCibles(valeur) {
+    let html = `<option value="copro">📋 ${LIBELLE_GENERAL}</option>`;
+    db.appts.forEach(a => { const t = a.type === 2 ? ' · duplex' : a.type === 3 ? ' · triplex' : ''; html += `<option value="${esc(a.id)}">🚪 ${esc(a.num)}${t}</option>`; });
+    return html;
+}
+const libelleNiv = (type, i) => i === 0 ? 'Niveau bas' : (i === 1 && type === 3) ? 'Niveau inter.' : 'Niveau haut';
 
 function toggleAcc(id, el) {
     const body = $(id); if (!body) return;
@@ -384,7 +413,9 @@ function ouvrirAcc(id) { const body = $(id); if (!body) return; body.classList.a
 function scrollVers(id) { const el = $(id); if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
 
 /* ==========================================================================
-   4. RÉFÉRENTIELS ADN
+   4. LISTES DE SAISIE
+   Libellés issus de la nomenclature ADN, conservés comme listes de choix
+   pratiques ; la refonte ne cherche plus à coller à l'import Analysimmo.
    ========================================================================== */
 const ADN = {
     // Listes officielles ADN (fichier ADN_Nomenclature_PARFAITE1.xlsx).
@@ -402,29 +433,6 @@ const ADN = {
     DONNE_SUR_PLANCHER: ['Terre-plein', 'Vide sanitaire', 'Local non chauffé', 'Local non chauffé et non accessible', 'Bâtiment autre que d\'habitation', 'Local chauffé', 'Extérieur', 'Circulations communes', 'Terre (paroi enterrée)', 'Sous-sol non chauffé', 'Local tertiaire à l\'intérieur de l\'immeuble'],
     VENTILATION: ['VMC simple flux', 'VMC SF Hygro A < 2001', 'VMC SF Hygro A de 2001 à 2012', 'VMC SF Hygro A après 2012', 'VMC SF Hygro B < 2001', 'VMC SF Hygro B de 2001 à 2012', 'VMC SF Hygro B après 2012', 'VMC simple flux autoréglable < 1982', 'VMC simple flux autoréglable de 1982 à 2000', 'VMC simple flux autoréglable de 2001 à 2012', 'VMC simple flux autoréglable après 2012', 'VMC SF Gaz < 2001', 'VMC SF Gaz de 2001 à 2012', 'VMC SF Gaz après 2012', 'VMC double flux avec échangeur < 2012', 'VMC double flux avec échangeur après 2012', 'VMC double flux sans échangeur < 2012', 'VMC double flux sans échangeur après 2012', 'Ventilation hybride < 2001', 'Ventilation hybride de 2001 à 2012', 'Ventilation hybride après 2012', 'Ventilation naturelle par conduit', 'Ventilation naturelle par conduit avec entrées d\'air hygro', 'Ventilation par entrées d\'air hautes et basses', 'Ventilation par ouverture de fenêtres'],
     ECS_ELECTRIQUE: ['Chauffe eau thermodynamique à accumulation', 'Chauffe eau horizontal', 'Chauffe eau vertical', 'Pompe à chaleur Air/Eau', 'Pompe à chaleur Eau/Eau', 'Pompe à chaleur Eau glycolée/Eau', 'Pompe à chaleur Géothermie', 'Pompe à chaleur Air/Air', 'Chaudière électrique', 'Installation collective unique multi bâtiment']};
-
-const CHAUF_GEN_MAP = {
-    'Electrique': ['Pompe à chaleur Air/Eau', 'Pompe à chaleur Eau/Eau', 'Pompe à chaleur Eau glycolée/Eau', 'Pompe à chaleur Géothermie', 'Pompe à chaleur Air/Air', 'Convecteur électrique NFC', 'Convecteur électrique NF**', 'Convecteur électrique NF***', 'Panneau rayonnant électrique NFC', 'Panneau rayonnant électrique NF**', 'Panneau rayonnant électrique NF***', 'Radiateur électrique NFC', 'Radiateur électrique NF**', 'Radiateur électrique NF***', 'Autres émetteurs à effet joule', 'Plancher rayonnant électrique', 'Plafond rayonnant électrique', 'Radiateur électrique à accumulation', 'Chaudière électrique', 'Convecteur bi-jonction', 'Installation collective unique multi bâtiment'],
-    'Gaz naturel': ['Radiateur gaz à ventouse', 'Radiateur gaz sur conduits de fumée', 'Générateur d\'air chaud', 'Chaudière basse température', 'Chaudière standard', 'Chaudière classique', 'Chaudière condensation', 'Chaudière PAC hybride', 'Installation collective unique multi bâtiment'],
-    'GPL': ['Poêle GPL', 'Générateur d\'air chaud', 'Chaudière basse température', 'Chaudière standard', 'Chaudière classique', 'Chaudière condensation', 'Chaudière PAC hybride', 'Installation collective unique multi bâtiment', 'Radiateur gaz à ventouse', 'Radiateur gaz sur conduits de fumée'],
-    'Fioul': ['Poêle fioul', 'Générateur d\'air chaud', 'Chaudière basse température', 'Chaudière standard', 'Chaudière classique', 'Chaudière condensation', 'Chaudière PAC hybride', 'Installation collective unique multi bâtiment'],
-    'Bois': ['Cuisinière', 'Poêle à granulés', 'Chaudière bois', 'Chaudière à granulés', 'Poêle à bois bouilleur', 'Installation collective unique multi bâtiment', 'Foyer fermé', 'Poêle bûche', 'Insert', 'Poêle à bois bouilleur granulés'],
-    'Charbon': ['Chaudière atmosphérique charbon', 'Cuisinière', 'Foyer fermé', 'Poêle', 'Insert', 'Installation collective unique multi bâtiment'],
-    'Réseau de chaleur': ['Réseau de chaleur']
-};
-const EMETTEURS_ADN = ['Radiateur', 'Plancher chauffant', 'Plafond chauffant', 'Air soufflé', 'Autres équipements'];const EMETTEUR_MAP = new Proxy({}, { get: (_, k) => (typeof k === 'string' && CHAUF_GEN_MAP[k]) ? EMETTEURS_ADN : undefined });
-
-// L'ADN ne publie la liste détaillée que pour l'ECS électrique ; les autres
-// énergies conservent les générateurs usuels, alignés sur les libellés ADN.
-const ECS_GEN_MAP = {
-    'Electrique': ADN.ECS_ELECTRIQUE,
-    'Gaz naturel': ['Chauffe-eau gaz instantané', 'Accumulateur gaz', 'Chaudière basse température', 'Chaudière standard', 'Chaudière condensation', 'Production par la chaudière', 'Installation collective unique multi bâtiment'],
-    'GPL': ['Chauffe-eau gaz instantané', 'Accumulateur gaz', 'Production par la chaudière', 'Installation collective unique multi bâtiment'],
-    'Fioul': ['Production par la chaudière', 'Installation collective unique multi bâtiment'],
-    'Bois': ['Production par la chaudière', 'Installation collective unique multi bâtiment'],
-    'Charbon': ['Production par la chaudière', 'Installation collective unique multi bâtiment'],
-    'Réseau de chaleur': ['Installation collective unique multi bâtiment']
-};
 
 // Anciens libellés (avant reprise de la nomenclature ADN) vers les libellés officiels.
 // Appliquée une fois au chargement ; toute valeur absente de cette table est conservée
@@ -483,7 +491,6 @@ function migrerVersADN() {
     return n;
 }
 
-const ENERGIES_IND = ["Electrique", "Gaz naturel", "GPL", "Fioul", "Bois", "Charbon"];
 
 // Affecte une valeur à une liste déroulante sans jamais la perdre : si la valeur
 // enregistrée ne figure plus dans la nomenclature, elle est ajoutée en tête et signalée.
@@ -503,105 +510,45 @@ function peuplerSelects() {
     fill('p-type', ADN.PLAFONDS); fill('p-donne', ADN.DONNE_SUR_PLAFOND); fill('s-type', ADN.PLANCHERS); fill('s-donne', ADN.DONNE_SUR_PLANCHER); fill('bur-mat', ADN.MURS); fill('bur-donne', ADN.DONNE_SUR_MURS);
     const vmc = $('vmc-type'); if (vmc) vmc.innerHTML = '<option value="">—</option>' + ADN.VENTILATION.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
 }
-function updateChaufGen(eId, gId, emId) {
-    const en = $(eId).value; const g = $(gId); const em = $(emId);
-    g.innerHTML = '<option value="">—</option>' + ((en && CHAUF_GEN_MAP[en]) || []).map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join('');
-    if (em) em.innerHTML = '<option value="">—</option>' + ((en && EMETTEUR_MAP[en]) || []).map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join('');
-}
-function updateEcsGen(eId, tId) {
-    const en = $(eId).value; const t = $(tId);
-    t.innerHTML = '<option value="">—</option>' + ((en && ECS_GEN_MAP[en]) || []).map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join('');
-}
-function checkChaudiereECS(prefix, aptId = null) {
-    const genId = prefix === 'col' ? 'col-chauf-gen' : `ifc-gen-${aptId}`; const eId = prefix === 'col' ? 'col-chauf-energie' : `ifc-energie-${aptId}`;
-    const ecsEId = prefix === 'col' ? 'col-ecs-energie' : `ife-energie-${aptId}`; const ecsTId = prefix === 'col' ? 'col-ecs-type' : `ife-type-${aptId}`;
-    const gen = $(genId).value;
-    if (!gen.includes('Chaudière')) return;
-    toast('Chaudière détectée : créer l’ECS liée ?', { action: { label: 'Créer', fn: () => {
-        if (prefix === 'col') {
-            $(ecsEId).value = $(eId).value; updateEcsGen(ecsEId, ecsTId);
-            $(ecsTId).value = 'Production par la chaudière'; ouvrirAcc('ecs-acc'); saveCoproData();
-        } else {
-            db.ecss.push({ id: String(Date.now() + 1), aptId, type: 'Production par la chaudière', energie: $(eId).value, annee: '', vol: '' });
-            sauvegarderLocal(); majListeEcs(aptId); updateApptBadges(aptId); toast('ECS liée générée ✓');
-        }
-    } }, duree: 6000 });
-}
-
 /* ==========================================================================
-   5. COPROPRIÉTÉ, TABLEAU DE BORD, DOCUMENTS, PHOTOS
+   5. DOSSIER — nom, référence, adresse (tous facultatifs), tableau de bord, documents
    ========================================================================== */
-function updateHomeNextStep() {
-    const txt = $('home-next-text'); const sub = $('home-next-sub'); const btn = $('home-next-btn'); if (!txt || !sub) return;
-    let cible = 'copro', lbl = 'Commencer la saisie ➡️';
-    if (!db.copro.ref) { txt.innerText = 'Renseigner la copropriété'; sub.innerText = "Saisissez l'adresse et les infos générales du bâtiment."; }
-    else if (db.appts.length === 0) { txt.innerText = 'Créer vos lots / appartements'; sub.innerText = 'Ajoutez au moins un échantillon pour commencer la visite.'; cible = 'appts'; lbl = 'Créer un lot ➡️'; }
-    else if (db.murs.length === 0) { txt.innerText = 'Saisir les parois'; sub.innerText = 'Commencez par les murs pour construire la base thermique.'; cible = 'murs'; lbl = 'Saisir les murs ➡️'; }
-    else { txt.innerText = 'Finaliser le dossier'; sub.innerText = 'Ajoutez les menuiseries, systèmes et exportez vers ADN.'; cible = 'export'; lbl = 'Aller à l’export ➡️'; }
-    if (btn) { btn.textContent = lbl; btn.onclick = () => goTab(cible); }
-}
+const surfaceRetenue = aid => {
+    if (aid === 'copro') return parseFloat(db.copro.surfcommuns) || 0;
+    const a = db.appts.find(x => x.id === aid); return a ? (parseFloat(a.surf) || 0) : 0;
+};
+const nbPlans = () => Object.keys(db.calques).length + Object.keys(db.croquis).length
+    + new Set(db.pieces.map(p => `${p.aid}_${p.nivInt || 0}`)).size;
+function nomDossier() { return db.copro.nom || db.copro.ref || ''; }
 function updateDashboard() {
-    $('acc-copro-name').textContent = db.copro.nom || 'Aucune copropriété saisie';
-    const addrEl = $('acc-copro-addr');
-    const fullAddr = [db.copro.adresse, db.copro.cp, db.copro.ville].filter(Boolean).join(', ');
-    if (fullAddr) { addrEl.style.display = 'inline-flex'; addrEl.querySelector('span').textContent = fullAddr; addrEl.href = 'https://maps.google.com/?q=' + encodeURIComponent(fullAddr); }
-    else addrEl.style.display = 'none';
-    $('tdb-appts').textContent = db.appts.length;
-    $('tdb-surf').textContent = db.appts.reduce((acc, val) => acc + (parseFloat(val.surf) || 0), 0).toFixed(1);
-    $('tdb-murs').textContent = db.murs.length + db.fens.length + db.portes.length + db.plfs.length + db.plas.length;
-    $('tdb-sys').textContent = db.chaufs.length + db.ecss.length;
-    updateHomeNextStep();
+    const titre = $('acc-titre'); if (!titre) return;
+    titre.textContent = db.copro.nom || 'Nouveau dossier';
+    const sous = [db.copro.ref ? 'Réf. ' + db.copro.ref : '', db.copro.adresse || '', db.appts.length ? `${db.appts.length} lot(s)` : 'Sans lot'].filter(Boolean);
+    $('acc-sous-titre').textContent = sous.join(' · ');
+    $('tdb-fens').textContent = db.fens.reduce((s, f) => s + (parseFloat(f.nb) || 1), 0);
+    const surf = surfaceRetenue('copro') + db.appts.reduce((acc, a) => acc + (parseFloat(a.surf) || 0), 0);
+    $('tdb-surf').textContent = surf ? surf.toFixed(1) : '0';
+    $('tdb-plans').textContent = nbPlans();
+    $('tdb-photos').textContent = db.photos.length;
 }
-const CHAMPS_COPRO = ['ref', 'nom', 'adresse', 'cp', 'ville', 'annee', 'batiments', 'etages', 'surfcommuns'];
+const CHAMPS_COPRO = ['ref', 'nom', 'adresse'];
 function saveCoproData() {
-    CHAMPS_COPRO.forEach(k => { db.copro[k] = $('copro-' + k).value; });
-    db.vmc.type = $('vmc-type').value; db.vmc.periode = $('vmc-periode').value;
-    db.chaufCol.energie = $('col-chauf-energie').value; db.chaufCol.gen = $('col-chauf-gen').value; db.chaufCol.emetteur = $('col-chauf-emetteur').value;
-    db.chaufCol.annee = $('col-chauf-annee').value; db.chaufCol.puissance = $('col-chauf-puissance').value;
-    db.ecsCol.energie = $('col-ecs-energie').value; db.ecsCol.type = $('col-ecs-type').value; db.ecsCol.annee = $('col-ecs-annee').value; db.ecsCol.vol = $('col-ecs-vol').value;
+    CHAMPS_COPRO.forEach(k => { const el = $('copro-' + k); if (el) db.copro[k] = el.value; });
     updateDashboard(); sauvegarderLocal();
 }
 function chargerFormulaireCopro() {
-    CHAMPS_COPRO.forEach(k => { if (db.copro[k]) $('copro-' + k).value = db.copro[k]; });
-    if (db.vmc.type) setSelect('vmc-type', db.vmc.type);
-    if (db.vmc.periode) setSelect('vmc-periode', db.vmc.periode);
-    if (db.chaufCol.energie) { setSelect('col-chauf-energie', db.chaufCol.energie); updateChaufGen('col-chauf-energie', 'col-chauf-gen', 'col-chauf-emetteur'); setSelect('col-chauf-gen', db.chaufCol.gen || ''); setSelect('col-chauf-emetteur', db.chaufCol.emetteur || ''); }
-    $('col-chauf-annee').value = db.chaufCol.annee || ''; $('col-chauf-puissance').value = db.chaufCol.puissance || '';
-    if (db.ecsCol.energie) { setSelect('col-ecs-energie', db.ecsCol.energie); updateEcsGen('col-ecs-energie', 'col-ecs-type'); setSelect('col-ecs-type', db.ecsCol.type || ''); }
-    $('col-ecs-annee').value = db.ecsCol.annee || ''; $('col-ecs-vol').value = db.ecsCol.vol || '';
+    CHAMPS_COPRO.forEach(k => { const el = $('copro-' + k); if (el) el.value = db.copro[k] || ''; });
 }
 async function resetProjet() {
-    if (await Dialogue.confirmer({ titre: 'Sauvegarde de sécurité', message: 'Voulez-vous télécharger un backup JSON avant d’effacer le projet ?', ok: 'Télécharger', annuler: 'Ignorer' })) await exportData();
-    if (await Dialogue.confirmer({ titre: '⚠️ Tout effacer ?', message: 'Cette action va effacer TOUTES les données de l’application sur cet appareil.\n\nÊtes-vous absolument sûr ?', ok: 'Tout supprimer', danger: true })) {
+    if (await Dialogue.confirmer({ titre: 'Sauvegarde de sécurité', message: 'Voulez-vous télécharger une sauvegarde JSON avant d’effacer le dossier ?', ok: 'Télécharger', annuler: 'Ignorer' })) await exportData();
+    if (await Dialogue.confirmer({ titre: '⚠️ Tout effacer ?', message: 'Cette action efface TOUTES les données du dossier sur cet appareil.\n\nÊtes-vous absolument sûr ?', ok: 'Tout supprimer', danger: true })) {
         clearTimeout(saveTimer); saveTimer = null; saveEnAttente = false;
         await Medias.vider(); await localforage.clear(); location.reload();
     }
 }
 
-// --- Upload photos / documents ---
-function triggerUpload(type, id = null) { currentUploadTarget = { type, id }; Plateforme.demanderFichier('global-uploader'); }
+// --- Fichiers : restauration de sauvegarde ; les documents des dossiers v9 restent lisibles ---
 function brancherUploader() {
-    $('global-uploader').onchange = function (e) {
-        const file = e.target.files[0]; if (!file) return;
-        const MAX_PDF_SIZE = 15 * 1024 * 1024; const reader = new FileReader();
-        if (file.type === 'application/pdf') {
-            if (file.size > MAX_PDF_SIZE) { toast('PDF trop volumineux — maximum 15 Mo'); e.target.value = ''; return; }
-            reader.onload = ev => saveFileToTarget({ name: file.name, data: ev.target.result, isPdf: true });
-            reader.readAsDataURL(file); e.target.value = ''; return;
-        }
-        reader.onload = ev => {
-            const img = new Image();
-            img.onload = () => {
-                const canvas = document.createElement('canvas'); const MAX_DIM = 1600;
-                let w = img.width, h = img.height; const scale = Math.min(MAX_DIM / w, MAX_DIM / h);
-                if (scale < 1) { w *= scale; h *= scale; }
-                canvas.width = w; canvas.height = h; canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-                saveFileToTarget({ name: file.name, data: canvas.toDataURL('image/jpeg', 0.75) });
-            };
-            img.src = ev.target.result;
-        };
-        reader.readAsDataURL(file); e.target.value = '';
-    };
     $('json-uploader').onchange = function (e) {
         const file = e.target.files[0]; if (!file) return;
         const reader = new FileReader();
@@ -609,351 +556,115 @@ function brancherUploader() {
         reader.readAsText(file); e.target.value = '';
     };
 }
-async function saveFileToTarget(f) {
-    const t = currentUploadTarget; if (!t) return;
-    if (f.isPdf && t.type !== 'doc') { toast('Les PDF ne sont acceptés que dans Documents 📂'); return; }
-    const mid = await Medias.ajouter(f.data);
-    if (t.type === 'doc') { db.docs.push({ id: Date.now(), name: f.name, type: f.isPdf ? 'pdf' : 'img', data: mid }); renderDocs(); }
-    else if (t.type === 'chaufCol') { db.chaufCol.photo = mid; renderCoproPhotos(); }
-    else if (t.type === 'ecsCol') { db.ecsCol.photo = mid; renderCoproPhotos(); }
-    else if (t.type === 'chaufIndTemp') { tempPhotos.chauf[t.id] = mid; renderApptCard(t.id); }
-    else if (t.type === 'ecsIndTemp') { tempPhotos.ecs[t.id] = mid; renderApptCard(t.id); }
-    else if (t.type === 'chaufInd') { const c = db.chaufs.find(x => x.id === t.id); if (c) { c.photo = mid; majListeChauf(c.aptId); } }
-    else if (t.type === 'ecsInd') { const x = db.ecss.find(y => y.id === t.id); if (x) { x.photo = mid; majListeEcs(x.aptId); } }
-    sauvegarderLocal(); toast('Photo enregistrée ✓');
-}
+// Range un dessin (croquis de murs, plan assemblé, calque) parmi les documents du dossier.
 async function upsertDoc(filename, b64) {
     const mid = await Medias.ajouter(b64);
     const existing = db.docs.find(d => d.name === filename);
     if (existing) existing.data = mid; else db.docs.push({ id: Date.now(), name: filename, type: 'img', data: mid });
     return mid;
 }
-function ouvrirDoc(id) { const d = db.docs.find(x => String(x.id) === String(id)); if (!d) return; const data = Medias.get(d.data); if (data) Plateforme.ouvrirFichier(dataURLtoBlob(data), d.name); }
 function viewImage(src) { if (!src) return; $('img-viewer-src').src = src; $('img-viewer').style.display = 'flex'; }
-function estimerPoidsMedias() { let octets = 0; Medias._champs((o, k) => { octets += Medias.taille(o[k]); }); return octets; }
-
-function renderDocs() {
-    const cont = $('list-docs'); if (!cont) return;
-    const poidsMo = estimerPoidsMedias() / 1048576;
-    let entete = `<div style="font-size:12px; font-weight:700; color:var(--tx2); margin-bottom:10px;">📎 ${db.docs.length} document(s) · ~${poidsMo.toFixed(1)} Mo de médias au total`;
-    if (poidsMo > 150) entete += `<div style="color:var(--dan); font-weight:800; margin-top:4px;">⚠️ Volume élevé — exportez un backup et videz les documents inutiles.</div>`;
-    entete += `</div>`;
-    cont.innerHTML = entete + db.docs.map(d => `
-        <div class="item-row" style="align-items:center;">
-            ${d.type === 'pdf'
-                ? `<div class="thumb" style="display:flex; align-items:center; justify-content:center; font-size:20px; background:#FEF2F2; border-color:#FECACA;" data-act="ouvrirDoc" data-id="${d.id}">📄</div>`
-                : `<img src="${Medias.src(d.data)}" class="thumb" alt="" data-act="voir">`}
-            <div style="flex:1; margin-left:12px; font-size:12px; font-weight:bold; word-break:break-all;">${esc(d.name)}</div>
-            <button class="ico-btn dan" data-act="suppDoc" data-id="${d.id}">❌</button>
-        </div>`).join('');
-}
-function suppDoc(id) {
-    const idx = db.docs.findIndex(x => String(x.id) === String(id)); if (idx < 0) return;
-    const doc = db.docs[idx]; db.docs.splice(idx, 1); renderDocs(); sauvegarderLocal();
-    toastAnnuler('Document supprimé', () => { db.docs.splice(idx, 0, doc); renderDocs(); sauvegarderLocal(); });
-}
-function renderCoproPhotos() {
-    const chImg = $('img-chaufCol'); const ecsImg = $('img-ecsCol');
-    if (db.chaufCol.photo) { chImg.src = Medias.src(db.chaufCol.photo); chImg.style.display = 'block'; } else chImg.style.display = 'none';
-    if (db.ecsCol.photo) { ecsImg.src = Medias.src(db.ecsCol.photo); ecsImg.style.display = 'block'; } else ecsImg.style.display = 'none';
-}
+function renderDocs() { /* les documents ne s'affichent plus : ils partent dans l'export */ }
 Actions.voir = (d, el) => viewImage(el.getAttribute('src'));
-Actions.ouvrirDoc = d => ouvrirDoc(d.id);
-Actions.suppDoc = d => suppDoc(d.id);
 
 /* ==========================================================================
-   6. APPARTEMENTS — rendu par carte
+   6. LOTS — facultatifs : un nom libre et un nombre de niveaux suffisent
    ========================================================================== */
-function getBatimentOptionsHtml(selected = '') {
-    const nb = parseInt($('copro-batiments').value) || 1; let html = '<option value="">—</option>';
-    for (let i = 1; i <= nb; i++) html += `<option value="${i}" ${selected == i ? 'selected' : ''}>${i}</option>`;
-    return html;
+function prochainNomLot() {
+    let n = db.appts.length + 1;
+    while (db.appts.some(a => a.num === `Lot ${n}`)) n++;
+    return `Lot ${n}`;
 }
-function updateBatimentOptions(selectId, selectedValue = '') { const s = $(selectId); if (s) s.innerHTML = getBatimentOptionsHtml(selectedValue); }
-function getEtageOptionsHtml(selected = '') {
-    const n = parseInt($('copro-etages').value) || 0;
-    const opts = ['', 'Sous-sol', 'RDC']; for (let i = 1; i < n; i++) opts.push(`R+${i}`); opts.push('Combles');
-    return opts.map(v => `<option value="${esc(v)}" ${selected === v && v ? 'selected' : ''}>${v || '—'}</option>`).join('');
+const OPTIONS_NIVEAUX = [{ value: '1', label: 'Plain-pied (1 niveau)' }, { value: '2', label: 'Duplex (2 niveaux)' }, { value: '3', label: 'Triplex (3 niveaux)' }];
+async function ajouterLot() {
+    const rep = await Dialogue.formulaire({
+        titre: 'Nouveau lot', message: 'Le nom est libre : numéro de lot, d’échantillon, étage et porte…',
+        champs: [{ id: 'nom', label: 'Nom du lot', valeur: prochainNomLot(), placeholder: 'ex : Lot 12, E03, 2e gauche' }], ok: 'Créer'
+    });
+    if (!rep) return;
+    const nom = (rep.nom || '').trim() || prochainNomLot();
+    const a = { id: String(Date.now()), num: nom, type: 1, surf: '' };
+    db.appts.push(a); curAppt = a.id; curNivInt = 0;
+    sauvegarderLocal(); renderLots(); updateDashboard();
+    toast(`${nom} créé ✓ — il est sélectionné dans les onglets de saisie`);
 }
-function updateEtageOptions(selectId, selectedValue = '') { const s = $(selectId); if (s) s.innerHTML = getEtageOptionsHtml(selectedValue); }
-function niveauDepuisEtage(etage) {
-    const n = parseInt($('copro-etages').value) || 0;
-    if (etage === 'RDC') return 'RDC';
-    if (etage === 'Combles' || etage === `R+${n - 1}`) return 'Dernier étage';
-    if (etage && etage.startsWith('R+')) return 'Intermédiaire';
-    if (etage === 'Sous-sol') return 'Intermédiaire';
-    return '';
+async function renommerLot(id) {
+    const a = db.appts.find(x => x.id === id); if (!a) return;
+    const rep = await Dialogue.formulaire({ titre: 'Renommer le lot', champs: [{ id: 'nom', label: 'Nom du lot', valeur: a.num }], ok: 'Renommer' });
+    if (!rep || !(rep.nom || '').trim()) return;
+    a.num = rep.nom.trim(); sauvegarderLocal(); renderLots(); updateDashboard();
 }
-function autoSetNiveau(etage, niveauSelectId) { const s = $(niveauSelectId); if (!s || !etage) return; const niv = niveauDepuisEtage(etage); if (niv) s.value = niv; }
-function getAptNumOptionsHtml(selected = '') {
-    let html = '<option value="">— Sélectionner —</option>';
-    for (let i = 1; i <= 50; i++) { const val = 'E' + String(i).padStart(2, '0'); html += `<option value="${val}" ${selected === val ? 'selected' : ''}>${val}</option>`; }
-    return html;
-}
-
-function showNouvelAppt() { $('apt-num').innerHTML = getAptNumOptionsHtml(); updateEtageOptions('apt-etage'); updateBatimentOptions('apt-bat'); $('new-apt-form').style.display = 'block'; }
-function hideNouvelAppt() { $('new-apt-form').style.display = 'none'; }
-function creerAppt() {
-    const num = $('apt-num').value; if (!num) { toast('⚠️ Numéro d’échantillon requis'); $('apt-num').focus(); return; }
-    const a = { id: String(Date.now()), num, bat: $('apt-bat').value, etage: $('apt-etage').value, niveau: $('apt-niveau').value, surf: $('apt-surf').value, hsp: $('apt-hsp').value, type: parseInt($('apt-type').value) || 1 };
-    db.appts.push(a); expAppts[a.id] = true; curAppt = a.id; curNivInt = 0; sauvegarderLocal();
-    $('apt-num').value = ''; $('apt-hsp').value = ''; $('apt-surf').value = ''; hideNouvelAppt(); renderApptsList(); updateDashboard();
-    toast(`Lot ${num} créé ✓`);
+async function niveauxLot(id) {
+    const a = db.appts.find(x => x.id === id); if (!a) return;
+    const v = await Dialogue.choisir({ titre: `Niveaux de ${a.num}`, options: OPTIONS_NIVEAUX, valeur: String(a.type || 1), ok: 'Valider' });
+    if (!v) return;
+    const n = parseInt(v);
+    const auDela = o => o.aid === id && (o.nivInt || 0) >= n;
+    const perdus = ['fens', 'pieces', 'murs', 'plfs', 'plas'].reduce((s, k) => s + db[k].filter(auDela).length, 0);
+    if (perdus && !await Dialogue.confirmer({ titre: 'Réduire les niveaux ?', message: `${perdus} élément(s) saisis sur les niveaux supprimés seront ramenés au niveau bas.`, ok: 'Continuer' })) return;
+    ['fens', 'pieces', 'murs', 'plfs', 'plas'].forEach(k => db[k].filter(auDela).forEach(o => { o.nivInt = 0; }));
+    a.type = n; sauvegarderLocal(); renderLots();
 }
 function dupAppt(id) {
     const src = db.appts.find(a => a.id === id); if (!src) return;
-    let maxNum = 0; db.appts.forEach(apt => { const digits = String(apt.num).match(/\d+/); if (digits) maxNum = Math.max(maxNum, parseInt(digits[0])); });
-    const newNumStr = 'E' + String(maxNum + 1).padStart(2, '0');
-    const newId = String(Date.now()); const newApt = { ...src, id: newId, num: newNumStr };
+    const newId = String(Date.now());
+    const nom = `${src.num} (copie)`;
+    const newApt = { ...src, id: newId, num: nom };
     if (src.surfs) newApt.surfs = JSON.parse(JSON.stringify(src.surfs)); if (src.plans) newApt.plans = { ...src.plans };
     db.appts.push(newApt);
     const cloneItems = (arrName, fk) => { db[arrName].filter(x => x[fk] === id).forEach(item => db[arrName].push({ ...item, id: Date.now() + Math.random(), [fk]: newId })); };
-    cloneItems('murs', 'aid'); cloneItems('fens', 'aid'); cloneItems('portes', 'aid'); cloneItems('plfs', 'aid'); cloneItems('plas', 'aid'); cloneItems('pieces', 'aid'); cloneItems('chaufs', 'aptId'); cloneItems('ecss', 'aptId');
-    curAppt = newId; curNivInt = 0; expAppts[newId] = true; sauvegarderLocal(); renderApptsList(); updateDashboard(); toast('Appartement dupliqué sous ' + newNumStr + ' ✓');
+    cloneItems('murs', 'aid'); cloneItems('fens', 'aid'); cloneItems('portes', 'aid'); cloneItems('plfs', 'aid'); cloneItems('plas', 'aid'); cloneItems('pieces', 'aid');
+    curAppt = newId; curNivInt = 0; sauvegarderLocal(); renderLots(); updateDashboard(); toast(`Lot dupliqué sous « ${nom} » ✓`);
 }
-function toggleAppt(id) { expAppts[id] = !expAppts[id]; renderApptCard(id); }
 async function suppAppt(id) {
     const targetId = String(id); const apt = db.appts.find(a => String(a.id) === targetId); if (!apt) return;
-    if (!await Dialogue.confirmer({ titre: `Supprimer le lot ${apt.num} ?`, message: 'L’appartement et toutes ses parois, systèmes et plans seront définitivement supprimés.', ok: 'Supprimer', danger: true })) return;
-    db.docs = db.docs.filter(d => !d.name.startsWith(`Croquis_${apt.num}_`));
+    const nbPhotos = db.photos.filter(p => p.aid === targetId).length;
+    if (!await Dialogue.confirmer({ titre: `Supprimer ${apt.num} ?`, message: `Le lot, ses fenêtres, pièces, surfaces et plans${nbPhotos ? `, ainsi que ${nbPhotos} photo(s),` : ''} seront définitivement supprimés.`, ok: 'Supprimer', danger: true })) return;
+    db.docs = db.docs.filter(d => !d.name.includes(`_${apt.num}_`));
     db.appts = db.appts.filter(a => String(a.id) !== targetId);
-    ['murs', 'fens', 'portes', 'plfs', 'plas', 'pieces'].forEach(k => { db[k] = db[k].filter(m => String(m.aid) !== targetId); });
-    Object.keys(db.calques).forEach(k => { if (k.startsWith(targetId + '_')) delete db.calques[k]; });
+    ['murs', 'fens', 'portes', 'plfs', 'plas', 'pieces', 'photos'].forEach(k => { db[k] = db[k].filter(m => String(m.aid) !== targetId); });
+    ['calques', 'croquis'].forEach(k => Object.keys(db[k]).forEach(c => { if (c.startsWith(targetId + '_')) delete db[k][c]; }));
     db.chaufs = db.chaufs.filter(c => String(c.aptId) !== targetId); db.ecss = db.ecss.filter(e => String(e.aptId) !== targetId);
-    delete tempPhotos.chauf[targetId]; delete tempPhotos.ecs[targetId]; delete expAppts[targetId];
-    if (curAppt === id) curAppt = null;
-    sauvegarderLocal(); renderApptsList(); renderDocs(); updateDashboard(); toast(`Lot ${apt.num} supprimé`);
+    if (curAppt === targetId) curAppt = 'copro';
+    sauvegarderLocal(); renderLots(); updateDashboard(); toast(`${apt.num} supprimé`);
 }
-function updateApptField(id, field, value) {
-    const a = db.appts.find(x => x.id === id); if (!a) return;
-    a[field] = value; sauvegarderLocal();
-    if (field === 'type') renderApptCard(id);
-    else if (field === 'surf' || field === 'num') { const h = document.querySelector(`#appt-${CSS.escape(id)} .appt-num`); if (h) h.innerHTML = enteteAppt(a); }
-    updateDashboard();
+// Compteurs d'un lot (ou de « Général ») pour la liste du dossier.
+function resumeCible(aid) {
+    const nF = db.fens.filter(f => f.aid === aid).reduce((s, f) => s + (parseFloat(f.nb) || 1), 0);
+    const nP = db.pieces.filter(p => p.aid === aid).length;
+    const nPh = db.photos.filter(p => p.aid === aid).length;
+    const surf = surfaceRetenue(aid);
+    return [surf ? `${surf.toFixed(1)} m²` : '', nF ? `🪟 ${nF}` : '', nP ? `🧩 ${nP} pièce(s)` : '', nPh ? `📷 ${nPh}` : ''].filter(Boolean).join(' · ') || 'Rien de saisi';
 }
-function updateApptEtageLive(aptId, etageVal) {
-    updateApptField(aptId, 'etage', etageVal);
-    const niveau = niveauDepuisEtage(etageVal);
-    if (niveau) { updateApptField(aptId, 'niveau', niveau); const s = $(`edit-niveau-${aptId}`); if (s) s.value = niveau; }
-}
-function enteteAppt(a) {
-    const typeStr = a.type === 2 ? ' (Duplex)' : a.type === 3 ? ' (Triplex)' : '';
-    return `${esc(a.num)}${typeStr} <span class="appt-surf">${a.surf ? esc(a.surf) + 'm²' : ''}</span>`;
-}
-
-const boutonsSys = (kind, id, aptId) => `
-    <div class="item-actions">
-        <button class="ico-btn acc" data-act="upload" data-type="${kind}Ind" data-id="${id}">📷</button>
-        <button class="ico-btn ok" data-act="cloner${kind === 'chauf' ? 'Chauf' : 'Ecs'}" data-id="${id}">🔄</button>
-        <button class="ico-btn acc" data-act="editer${kind === 'chauf' ? 'Chauf' : 'Ecs'}" data-apt="${aptId}" data-id="${id}">✏️</button>
-        <button class="ico-btn dan" data-act="supp${kind === 'chauf' ? 'Chauf' : 'Ecs'}" data-apt="${aptId}" data-id="${id}">❌</button>
+function renderLots() {
+    const cont = $('lots-liste'); if (!cont) return;
+    const general = `<div class="lot-ligne lot-general">
+        <div class="lot-info"><div class="lot-nom">📋 ${LIBELLE_GENERAL}</div><div class="lot-resume">${esc(resumeCible('copro'))}</div></div>
     </div>`;
-function buildChaufListHTML(aptId) {
-    const apt = db.appts.find(a => a.id === aptId); const aptNum = apt ? apt.num : '';
-    return db.chaufs.filter(c => c.aptId === aptId).map((c, index) => `
-        <div class="item-row">
-            <div style="flex:1; padding-right:12px; min-width:0;">
-                <div style="font-weight:800; color:var(--tx); font-size:14px; margin-bottom:6px;">🔥 Chauff. ${esc(aptNum)} - ${index + 1}</div>
-                <div style="color:var(--tx2); font-size:12px; line-height:1.4;">${esc(c.energie)} · ${esc(c.gen)}<br>${esc(c.emetteur || '')} | ${c.puissance ? esc(c.puissance) + 'kW' : ''} | ${c.annee ? esc(c.annee) : ''}</div>
-                <div style="margin-top:8px;">${c.photo ? `<img src="${Medias.src(c.photo)}" class="thumb" alt="" data-act="voir">` : ''}</div>
-            </div>${boutonsSys('chauf', c.id, aptId)}
+    cont.innerHTML = general + db.appts.map(a => `
+        <div class="lot-ligne ${curAppt === a.id ? 'cur' : ''}">
+            <div class="lot-info" data-act="choisirLot" data-id="${esc(a.id)}">
+                <div class="lot-nom">🚪 ${esc(a.num)}${a.type > 1 ? ` <span class="lot-niv">${a.type === 2 ? 'duplex' : 'triplex'}</span>` : ''}</div>
+                <div class="lot-resume">${esc(resumeCible(a.id))}</div>
+            </div>
+            <div class="item-actions">
+                <button class="ico-btn acc" title="Renommer" data-act="renommerLot" data-id="${esc(a.id)}">✏️</button>
+                <button class="ico-btn gris" title="Niveaux" data-act="niveauxLot" data-id="${esc(a.id)}">⇅</button>
+                <button class="ico-btn ok" title="Dupliquer" data-act="dupAppt" data-id="${esc(a.id)}">🔄</button>
+                <button class="ico-btn dan" title="Supprimer" data-act="suppAppt" data-id="${esc(a.id)}">❌</button>
+            </div>
         </div>`).join('');
 }
-function buildEcsListHTML(aptId) {
-    const apt = db.appts.find(a => a.id === aptId); const aptNum = apt ? apt.num : '';
-    return db.ecss.filter(e => e.aptId === aptId).map((e, index) => `
-        <div class="item-row">
-            <div style="flex:1; padding-right:12px; min-width:0;">
-                <div style="font-weight:800; color:var(--tx); font-size:14px; margin-bottom:6px;">🚿 ECS ${esc(aptNum)} - ${index + 1}</div>
-                <div style="color:var(--tx2); font-size:12px; line-height:1.4;">${esc(e.energie)} · ${esc(e.type)}<br>${e.vol ? esc(e.vol) + 'L' : ''} | ${e.annee ? esc(e.annee) : ''}</div>
-                <div style="margin-top:8px;">${e.photo ? `<img src="${Medias.src(e.photo)}" class="thumb" alt="" data-act="voir">` : ''}</div>
-            </div>${boutonsSys('ecs', e.id, aptId)}
-        </div>`).join('');
-}
-function majListeChauf(aptId) { const el = $('chauf-list-' + aptId); if (el) el.innerHTML = buildChaufListHTML(aptId); const t = $('acc-chauf-titre-' + aptId); if (t) t.textContent = `🔥 Chauffage individuel (${db.chaufs.filter(c => c.aptId === aptId).length})`; }
-function majListeEcs(aptId) { const el = $('ecs-list-' + aptId); if (el) el.innerHTML = buildEcsListHTML(aptId); const t = $('acc-ecs-titre-' + aptId); if (t) t.textContent = `🚿 ECS individuelle (${db.ecss.filter(e => e.aptId === aptId).length})`; }
-
-function updateApptBadges(aptId) {
-    const el = $('badges-' + aptId); if (!el) return;
-    const n = k => db[k].filter(x => x.aid === aptId).length;
-    const myC = db.chaufs.filter(c => c.aptId === aptId).length; const myE = db.ecss.filter(e => e.aptId === aptId).length; const m = n('murs');
-    const badgeSchema = (m > 2) ? '<span class="badge-elem badge-ok">📐 Plans Actifs</span>' : '<span class="badge-elem badge-warn">📐 Plan Vide</span>';
-    const nbPieces = db.pieces.filter(p => p.aid === aptId).length;
-    el.innerHTML = `${nbPieces ? `<span class="badge-elem badge-ok">📐 ${nbPieces} pièce(s)</span> ` : ''}<span class="badge-elem">🧱 ${m}</span> <span class="badge-elem">🪟 ${n('fens')}</span> <span class="badge-elem">🚪 ${n('portes')}</span> <span class="badge-elem">🔝 ${n('plfs')}</span> <span class="badge-elem">🔽 ${n('plas')}</span> <span class="badge-elem ${myC ? 'badge-ok' : 'badge-warn'}">🔥 ${myC}</span> <span class="badge-elem ${myE ? 'badge-ok' : 'badge-warn'}">🚿 ${myE}</span> ${badgeSchema}`;
-}
-
-function ajouterChauf(aptId) {
-    const e = $('ifc-energie-' + aptId).value; const g = $('ifc-gen-' + aptId).value;
-    const btn = $('btn-chauf-' + aptId); const editId = btn.getAttribute('data-edit-id');
-    if (!e || !g) { toast('⚠️ Énergie et générateur requis'); return; }
-    const obj = { id: editId || String(Date.now()), aptId, energie: e, gen: g, emetteur: $('ifc-emetteur-' + aptId).value, annee: $('ifc-annee-' + aptId).value, puissance: $('ifc-puissance-' + aptId).value };
-    if (tempPhotos.chauf[aptId]) { obj.photo = tempPhotos.chauf[aptId]; delete tempPhotos.chauf[aptId]; }
-    if (editId) { const idx = db.chaufs.findIndex(x => x.id === editId); if (idx >= 0) { if (db.chaufs[idx].photo && !obj.photo) obj.photo = db.chaufs[idx].photo; db.chaufs[idx] = obj; } else db.chaufs.push(obj); }
-    else db.chaufs.push(obj);
-    sauvegarderLocal(); renderApptCard(aptId); toast('Chauffage enregistré ✓');
-}
-function clonerChauf(id) { const src = db.chaufs.find(x => x.id === id); if (!src) return; db.chaufs.push({ ...src, id: String(Date.now() + Math.random()) }); sauvegarderLocal(); majListeChauf(src.aptId); updateApptBadges(src.aptId); updateDashboard(); toast('Chauffage cloné ✓'); }
-function editerChauf(aptId, chaufId) {
-    const c = db.chaufs.find(x => x.id === chaufId); if (!c) return;
-    ouvrirAcc(`acc-chauf-${aptId}`);
-    setSelect(`ifc-energie-${aptId}`, c.energie); updateChaufGen(`ifc-energie-${aptId}`, `ifc-gen-${aptId}`, `ifc-emetteur-${aptId}`);
-    setSelect(`ifc-gen-${aptId}`, c.gen); setSelect(`ifc-emetteur-${aptId}`, c.emetteur || ''); $(`ifc-annee-${aptId}`).value = c.annee || ''; $(`ifc-puissance-${aptId}`).value = c.puissance || '';
-    const btn = $(`btn-chauf-${aptId}`); btn.textContent = 'Modifier ce chauffage'; btn.setAttribute('data-edit-id', chaufId);
-    scrollVers(`sysform-chauf-${aptId}`);
-}
-function suppChauf(id, aptId) {
-    const idx = db.chaufs.findIndex(c => c.id === id); if (idx < 0) return;
-    const item = db.chaufs[idx]; db.chaufs.splice(idx, 1); sauvegarderLocal(); majListeChauf(aptId); updateApptBadges(aptId); updateDashboard();
-    toastAnnuler('Chauffage supprimé', () => { db.chaufs.splice(idx, 0, item); sauvegarderLocal(); majListeChauf(aptId); updateApptBadges(aptId); updateDashboard(); });
-}
-function ajouterEcs(aptId) {
-    const e = $('ife-energie-' + aptId).value; const t = $('ife-type-' + aptId).value;
-    const btn = $('btn-ecs-' + aptId); const editId = btn.getAttribute('data-edit-id');
-    if (!e || !t) { toast('⚠️ Type et énergie requis'); return; }
-    const obj = { id: editId || String(Date.now()), aptId, type: t, energie: e, annee: $('ife-annee-' + aptId).value, vol: $('ife-vol-' + aptId).value };
-    if (tempPhotos.ecs[aptId]) { obj.photo = tempPhotos.ecs[aptId]; delete tempPhotos.ecs[aptId]; }
-    if (editId) { const idx = db.ecss.findIndex(x => x.id === editId); if (idx >= 0) { if (db.ecss[idx].photo && !obj.photo) obj.photo = db.ecss[idx].photo; db.ecss[idx] = obj; } else db.ecss.push(obj); }
-    else db.ecss.push(obj);
-    sauvegarderLocal(); renderApptCard(aptId); toast('ECS enregistrée ✓');
-}
-function clonerEcs(id) { const src = db.ecss.find(x => x.id === id); if (!src) return; db.ecss.push({ ...src, id: String(Date.now() + Math.random()) }); sauvegarderLocal(); majListeEcs(src.aptId); updateApptBadges(src.aptId); updateDashboard(); toast('ECS clonée ✓'); }
-function editerEcs(aptId, ecsId) {
-    const e = db.ecss.find(x => x.id === ecsId); if (!e) return;
-    ouvrirAcc(`acc-ecs-${aptId}`);
-    setSelect(`ife-energie-${aptId}`, e.energie); updateEcsGen(`ife-energie-${aptId}`, `ife-type-${aptId}`);
-    setSelect(`ife-type-${aptId}`, e.type); $(`ife-annee-${aptId}`).value = e.annee || ''; $(`ife-vol-${aptId}`).value = e.vol || '';
-    const btn = $(`btn-ecs-${aptId}`); btn.textContent = 'Modifier cette ECS'; btn.setAttribute('data-edit-id', ecsId);
-    scrollVers(`sysform-ecs-${aptId}`);
-}
-function suppEcs(id, aptId) {
-    const idx = db.ecss.findIndex(e => e.id === id); if (idx < 0) return;
-    const item = db.ecss[idx]; db.ecss.splice(idx, 1); sauvegarderLocal(); majListeEcs(aptId); updateApptBadges(aptId); updateDashboard();
-    toastAnnuler('ECS supprimée', () => { db.ecss.splice(idx, 0, item); sauvegarderLocal(); majListeEcs(aptId); updateApptBadges(aptId); updateDashboard(); });
-}
-function suppPlanAppt(aptId, niv) {
-    const apt = db.appts.find(a => a.id === aptId); if (!apt || !apt.plans || !apt.plans[niv]) return;
-    const plan = apt.plans[niv]; const nomDoc = `Croquis_${apt.num}_N${niv}.png`;
-    const docIdx = db.docs.findIndex(d => d.name === nomDoc); const doc = docIdx >= 0 ? db.docs[docIdx] : null;
-    delete apt.plans[niv]; if (doc) db.docs.splice(docIdx, 1);
-    sauvegarderLocal(); renderDocs(); renderApptCard(aptId);
-    toastAnnuler('Plan retiré du lot', () => { apt.plans = apt.plans || {}; apt.plans[niv] = plan; if (doc) db.docs.splice(docIdx, 0, doc); sauvegarderLocal(); renderDocs(); renderApptCard(aptId); });
-}
-
-const optionsEnergie = () => '<option value="">Énergie</option>' + ENERGIES_IND.map(x => `<option>${x}</option>`).join('');
-function construireCarteAppt(a) {
-    const isExp = expAppts[a.id]; let body = '';
-    if (isExp) {
-        const nC = db.chaufs.filter(c => c.aptId === a.id).length; const nE = db.ecss.filter(e => e.aptId === a.id).length;
-        let plansHtml = '';
-        if (a.plans && Object.keys(a.plans).length) {
-            plansHtml = `<div style="display:flex; gap:10px; margin-bottom:12px; align-items:center; flex-wrap:wrap;"><span style="font-size:12px; font-weight:800; color:var(--tx2);">📐 Plans :</span>` +
-                Object.keys(a.plans).map(n => `<div class="plan-thumb-wrap">
-                    <img src="${Medias.src(a.plans[n])}" class="thumb" alt="" style="width:64px; height:44px; margin:0;" data-act="voir">
-                    <span class="plan-thumb-niv">N${n}</span>
-                    <span class="plan-thumb-del" data-act="suppPlan" data-id="${a.id}" data-niv="${n}">×</span>
-                </div>`).join('') + `</div>`;
-        }
-        const accC = `acc-chauf-${a.id}`, accE = `acc-ecs-${a.id}`;
-        body = `<div class="appt-body open">
-            <div class="card" style="margin-bottom:10px; border-color:#CBD5E1;">
-                <div class="fr"><span class="fl">Identifiant</span><select data-chg="apptField" data-id="${a.id}" data-field="num">${getAptNumOptionsHtml(a.num)}</select></div>
-                <div class="fr"><span class="fl">Type de lot</span><select data-chg="apptField" data-id="${a.id}" data-field="type" data-num="1"><option value="1" ${a.type === 1 || !a.type ? 'selected' : ''}>Plain-pied</option><option value="2" ${a.type === 2 ? 'selected' : ''}>Duplex</option><option value="3" ${a.type === 3 ? 'selected' : ''}>Triplex</option></select></div>
-                <div class="fr"><span class="fl">Bâtiment n°</span><select data-chg="apptField" data-id="${a.id}" data-field="bat">${getBatimentOptionsHtml(a.bat)}</select></div>
-                <div class="fr"><span class="fl">Surface (m²)</span><input type="number" inputmode="decimal" step="any" value="${esc(a.surf || '')}" data-chg="apptField" data-id="${a.id}" data-field="surf"></div>
-                <div class="fr"><span class="fl">HSP (m)</span><input type="number" inputmode="decimal" step="any" value="${esc(a.hsp || '')}" data-chg="apptField" data-id="${a.id}" data-field="hsp"></div>
-                <div class="fr"><span class="fl">Étage princ.</span><select data-chg="apptEtage" data-id="${a.id}">${getEtageOptionsHtml(a.etage)}</select></div>
-                <div class="fr"><span class="fl">Niveau ADN</span><select id="edit-niveau-${a.id}" data-chg="apptField" data-id="${a.id}" data-field="niveau"><option value="">—</option><option value="RDC" ${a.niveau === 'RDC' ? 'selected' : ''}>RDC</option><option value="Intermédiaire" ${a.niveau === 'Intermédiaire' ? 'selected' : ''}>Intermédiaire</option><option value="Dernier étage" ${a.niveau === 'Dernier étage' ? 'selected' : ''}>Dernier étage</option></select></div>
-            </div>
-            ${plansHtml}
-            <div class="appt-quick">
-                <button class="qbtn" style="color:var(--acc); border-color:#BFDBFE; background:var(--acc-l);" data-act="goParoi" data-id="${a.id}" data-vue="pieces">📐 Pièces</button>
-                <button class="qbtn" data-act="goParoi" data-id="${a.id}" data-vue="murs">🧱 Murs</button>
-                <button class="qbtn" data-act="goParoi" data-id="${a.id}" data-vue="fen">🪟 Fenêtres</button>
-                <button class="qbtn" data-act="goParoi" data-id="${a.id}" data-vue="portes">🚪 Portes</button>
-                <button class="qbtn" data-act="goParoi" data-id="${a.id}" data-vue="plafonds">🔝 Plafonds</button>
-                <button class="qbtn" data-act="goParoi" data-id="${a.id}" data-vue="planchers">🔽 Planchers</button>
-                <button class="qbtn" style="color:var(--ok); border-color:var(--ok-l); background:var(--ok-l);" data-act="dupAppt" data-id="${a.id}">🔄 Dupliquer</button>
-            </div>
-
-            <div class="coll-acc-hd acc-sub ${accOuverts.has(accC) ? 'open' : ''}" data-act="toggleAcc" data-id="${accC}">
-                <span id="acc-chauf-titre-${a.id}">🔥 Chauffage individuel (${nC})</span> <span class="acc-arrow">▶</span>
-            </div>
-            <div class="coll-acc-body ${accOuverts.has(accC) ? 'open' : ''}" id="${accC}">
-                <div class="acc-inner sys-form" id="sysform-chauf-${a.id}">
-                    <div id="chauf-list-${a.id}">${buildChaufListHTML(a.id)}</div>
-                    <div class="row" style="align-items:center;">
-                        <select id="ifc-energie-${a.id}" data-chg="chaufEnergie" data-id="${a.id}">${optionsEnergie()}</select>
-                        ${tempPhotos.chauf[a.id] ? `<img src="${Medias.src(tempPhotos.chauf[a.id])}" class="thumb thumb-sm" alt="" style="flex:0 0 34px;" data-act="voir">` : ''}
-                        <button class="btn-soft" style="flex:0 0 auto; font-size:16px;" data-act="upload" data-type="chaufIndTemp" data-id="${a.id}">📷</button>
-                    </div>
-                    <select id="ifc-gen-${a.id}" data-chg="chaufGen" data-id="${a.id}"><option value="">Générateur</option></select>
-                    <select id="ifc-emetteur-${a.id}"><option value="">Émetteur</option></select>
-                    <div class="row"><input type="number" inputmode="numeric" pattern="[0-9]*" id="ifc-annee-${a.id}" placeholder="Année"><input type="number" inputmode="decimal" step="any" id="ifc-puissance-${a.id}" placeholder="Puiss. kW"></div>
-                    <button id="btn-chauf-${a.id}" class="btn-dashed" data-act="ajouterChauf" data-id="${a.id}">Ajouter Chauffage</button>
-                </div>
-            </div>
-
-            <div class="coll-acc-hd acc-sub ${accOuverts.has(accE) ? 'open' : ''}" data-act="toggleAcc" data-id="${accE}">
-                <span id="acc-ecs-titre-${a.id}">🚿 ECS individuelle (${nE})</span> <span class="acc-arrow">▶</span>
-            </div>
-            <div class="coll-acc-body ${accOuverts.has(accE) ? 'open' : ''}" id="${accE}">
-                <div class="acc-inner sys-form" id="sysform-ecs-${a.id}">
-                    <div id="ecs-list-${a.id}">${buildEcsListHTML(a.id)}</div>
-                    <div class="row" style="align-items:center;">
-                        <select id="ife-energie-${a.id}" data-chg="ecsEnergie" data-id="${a.id}">${optionsEnergie()}</select>
-                        ${tempPhotos.ecs[a.id] ? `<img src="${Medias.src(tempPhotos.ecs[a.id])}" class="thumb thumb-sm" alt="" style="flex:0 0 34px;" data-act="voir">` : ''}
-                        <button class="btn-soft" style="flex:0 0 auto; font-size:16px;" data-act="upload" data-type="ecsIndTemp" data-id="${a.id}">📷</button>
-                    </div>
-                    <select id="ife-type-${a.id}"><option value="">Type</option></select>
-                    <div class="row"><input type="number" inputmode="numeric" pattern="[0-9]*" id="ife-annee-${a.id}" placeholder="Année"><input type="number" inputmode="numeric" pattern="[0-9]*" id="ife-vol-${a.id}" placeholder="Vol (L)"></div>
-                    <button id="btn-ecs-${a.id}" class="btn-dashed" data-act="ajouterEcs" data-id="${a.id}">Ajouter ECS</button>
-                </div>
-            </div>
-
-            <div style="margin-top:15px; text-align:right;"><button class="btn-xs" style="color:var(--dan); background:#fff; border:1px solid var(--dan); padding:8px 14px;" data-act="suppAppt" data-id="${a.id}">🗑️ Supprimer l'appartement</button></div>
-        </div>`;
-    }
-    return `<div class="appt-card ${curAppt === a.id ? 'cur' : ''}" id="appt-${a.id}">
-        <div class="appt-header" data-act="toggleAppt" data-id="${a.id}">
-            <div style="flex:1; min-width:0;">
-                <div class="appt-num">${enteteAppt(a)}</div>
-                <div id="badges-${a.id}" class="appt-badges"></div>
-            </div>
-            <span style="color:var(--tx2); font-size:14px; padding-left:10px;">${isExp ? '▼' : '▶'}</span>
-        </div>
-        <div style="padding:0 16px 16px;">${body}</div>
-    </div>`;
-}
-function renderApptsList() {
-    const cont = $('appts-liste'); $('appts-count-lbl').textContent = db.appts.length + ' appartement(s)';
-    if (!db.appts.length) { cont.innerHTML = '<div style="text-align:center; padding:20px; color:#64748b;">Aucun lot saisi.</div>'; return; }
-    cont.innerHTML = db.appts.map(construireCarteAppt).join('');
-    db.appts.forEach(a => updateApptBadges(a.id));
-}
-// Re-rend uniquement la carte du lot concerné (pas de reconstruction de toute la liste).
-function renderApptCard(id) {
-    const a = db.appts.find(x => x.id === id); const old = $('appt-' + id);
-    if (!a || !old) { renderApptsList(); return; }
-    const tmp = document.createElement('div'); tmp.innerHTML = construireCarteAppt(a);
-    old.replaceWith(tmp.firstElementChild); updateApptBadges(id);
-}
+// Compatibilité : plusieurs écrans repris de la v9 demandent le rafraîchissement des lots.
+function renderApptsList() { renderLots(); }
+function updateApptBadges() { /* les compteurs des lots se recalculent à l'affichage du dossier */ }
 Object.assign(Actions, {
-    toggleAppt: d => toggleAppt(d.id),
-    toggleAcc: (d, el) => toggleAcc(d.id, el),
-    upload: d => triggerUpload(d.type, d.id || null),
-    goParoi: d => { curAppt = d.id; curNivInt = 0; goTab(d.vue); },
+    choisirLot: d => { curAppt = d.id; curNivInt = 0; renderLots(); toast(`${nomCible(d.id)} sélectionné pour la saisie`); },
+    renommerLot: d => renommerLot(d.id),
+    niveauxLot: d => niveauxLot(d.id),
     dupAppt: d => dupAppt(d.id),
     suppAppt: d => suppAppt(d.id),
-    suppPlan: d => suppPlanAppt(d.id, d.niv),
-    ajouterChauf: d => ajouterChauf(d.id), clonerChauf: d => clonerChauf(d.id), editerChauf: d => editerChauf(d.apt, d.id), suppChauf: d => suppChauf(d.id, d.apt),
-    ajouterEcs: d => ajouterEcs(d.id), clonerEcs: d => clonerEcs(d.id), editerEcs: d => editerEcs(d.apt, d.id), suppEcs: d => suppEcs(d.id, d.apt)
-});
-Object.assign(Changements, {
-    apptField: (d, el) => updateApptField(d.id, d.field, d.num ? parseInt(el.value) : el.value),
-    apptEtage: (d, el) => updateApptEtageLive(d.id, el.value),
-    chaufEnergie: d => updateChaufGen(`ifc-energie-${d.id}`, `ifc-gen-${d.id}`, `ifc-emetteur-${d.id}`),
-    chaufGen: d => checkChaudiereECS('ind', d.id),
-    ecsEnergie: d => updateEcsGen(`ife-energie-${d.id}`, `ife-type-${d.id}`)
+    toggleAcc: (d, el) => toggleAcc(d.id, el)
 });
 
 /* ==========================================================================
@@ -971,9 +682,9 @@ const TYPE_PAR_VUE = { murs: 'murs', fen: 'fens', fens: 'fens', portes: 'portes'
 function typeParoiActif() { return TYPE_PAR_VUE[vueActive] || null; }
 
 function libelleCible() {
-    if (!curAppt || curAppt === 'copro') return 'Parties communes';
-    const apt = db.appts.find(a => a.id === curAppt); if (!apt) return 'Parties communes';
-    let s = `Lot ${apt.num}`;
+    if (!curAppt || curAppt === 'copro') return LIBELLE_GENERAL;
+    const apt = db.appts.find(a => a.id === curAppt); if (!apt) return LIBELLE_GENERAL;
+    let s = apt.num;
     if (apt.type > 1) s += ' · ' + (curNivInt === 0 ? 'Niveau bas' : (curNivInt === 1 && apt.type === 3) ? 'Niveau inter.' : 'Niveau haut');
     return s;
 }
@@ -1003,9 +714,7 @@ function majResumeIso() {
 function verifierAptActif(tab) {
     const type = TYPE_PAR_VUE[tab]; const cfg = PAROIS[type]; const sel = $(cfg.sel); const nivContainer = $(cfg.niv);
     if (sel) {
-        let html = `<option value="copro">🏢 Copropriété (Parties Communes)</option>`;
-        db.appts.forEach(a => { const typeText = a.type === 2 ? ' (Duplex)' : a.type === 3 ? ' (Triplex)' : ''; html += `<option value="${a.id}">Lot : ${esc(a.num)}${typeText}</option>`; });
-        sel.innerHTML = html;
+        sel.innerHTML = optionsCibles();
         if (!curAppt || (curAppt !== 'copro' && !db.appts.some(a => a.id === curAppt))) curAppt = 'copro';
         sel.value = curAppt;
     }
@@ -1027,7 +736,6 @@ function changeTargetApt(val, tab) {
     verifierAptActif(tab); renderElementsList(tab);
     if (tab === 'murs') drawCroquis();
     if (tab === 'fen') { peuplerMursDispo('f-mur', ''); peuplerPiecesDispo('f-piece', ''); }
-    if (tab === 'portes') { peuplerMursDispo('po-mur', ''); peuplerPiecesDispo('po-piece', ''); }
     if (tab === 'pieces') { pieceSel = null; gomArmee = null; gomSel = null; renderChipsPieces(); assemblerPieces(false); if (modePlan === 'gommettes') renderPaletteGommettes('pieces'); dessinerPlanPieces(); }
     majBarreAction();
 }
@@ -1036,7 +744,6 @@ function setNivInt(i, tab) {
     verifierAptActif(tab); renderElementsList(tab);
     if (tab === 'murs') drawCroquis();
     if (tab === 'fen') { peuplerMursDispo('f-mur', ''); peuplerPiecesDispo('f-piece', ''); }
-    if (tab === 'portes') { peuplerMursDispo('po-mur', ''); peuplerPiecesDispo('po-piece', ''); }
     if (tab === 'pieces') { pieceSel = null; gomArmee = null; gomSel = null; renderChipsPieces(); assemblerPieces(false); if (modePlan === 'gommettes') renderPaletteGommettes('pieces'); dessinerPlanPieces(); }
     majBarreAction();
 }
@@ -1067,12 +774,6 @@ function sauverParoi(type) {
         el.murId = v('f-mur') || ''; el.pieceId = v('f-piece') || '';
         const excesF = verifierPercement(murDe(el), parseFloat(fsurf) * (parseFloat(el.nb) || 1), el.id);
         if (excesF) avertissement = `Enregistré, mais les ouvrants de ce mur totalisent ${excesF.total.toFixed(2)} m² pour une façade de ${excesF.surfMur.toFixed(2)} m²`;
-    } else if (type === 'portes') {
-        if (!v('po-l') || !v('po-h')) { toast('⚠️ Largeur et hauteur requises'); $(v('po-l') ? 'po-h' : 'po-l').focus(); return; }
-        el.type = v('po-type'); el.mat = v('po-mat'); el.donne = v('po-donne'); el.iso = v('po-iso'); el.sas = v('po-sas'); el.l = v('po-l'); el.h = v('po-h');
-        el.murId = v('po-mur') || ''; el.pieceId = v('po-piece') || '';
-        const excesP = verifierPercement(murDe(el), (parseFloat(el.l) || 0) * (parseFloat(el.h) || 0), el.id);
-        if (excesP) avertissement = `Enregistré, mais les ouvrants de ce mur totalisent ${excesP.total.toFixed(2)} m² pour une façade de ${excesP.surfMur.toFixed(2)} m²`;
     } else if (type === 'plfs') {
         if (!v('p-s') && !(v('p-l') && v('p-larg'))) { toast('⚠️ Dimensions ou surface requises'); $('p-l').focus(); return; }
         el.type = v('p-type'); el.donne = v('p-donne'); el.l = v('p-l'); el.larg = v('p-larg'); el.s = v('p-s'); el.iso = v('p-iso'); el.isoEp = v('p-iso-ep');
@@ -1094,7 +795,6 @@ function sauverParoi(type) {
     // Mémoire de saisie : on ne vide que les dimensions, les propriétés restent pour l'élément suivant.
     if (type === 'murs') { $('m-l').value = ''; drawCroquis(); $('m-l').focus(); }
     else if (type === 'fens') { $('f-l').value = ''; $('f-h').value = ''; $('f-diam').value = ''; }   // le mur associé reste choisi
-    else if (type === 'portes') { $('po-l').value = ''; $('po-h').value = ''; }
     else if (type === 'plfs') { $('p-l').value = ''; $('p-larg').value = ''; $('p-s').value = ''; }
     else if (type === 'plas') { $('s-l').value = ''; $('s-larg').value = ''; $('s-s').value = ''; }
     else if (type === 'pieces') {
@@ -1114,9 +814,6 @@ function editerParoi(type, id) {
     } else if (type === 'fens') {
         set('f-ori', p.ori || 'Nord'); set('f-type', p.type); toggleFenType(); set('f-mat', p.mat); set('f-vit', p.vit); set('f-ep', p.ep || ''); set('f-fer', p.fer); set('f-l', p.l || ''); set('f-h', p.h || ''); set('f-diam', p.diam || ''); set('f-nb', p.nb || '1'); set('f-motifs', p.motifs || '1');
         peuplerMursDispo('f-mur', p.murId); peuplerPiecesDispo('f-piece', p.pieceId);
-    } else if (type === 'portes') {
-        set('po-type', p.type || 'Porte opaque pleine'); set('po-mat', p.mat || 'Bois'); set('po-donne', p.donne || 'Extérieur'); set('po-iso', p.iso || 'Non isolée / Inconnue'); set('po-sas', p.sas || 'Non'); set('po-l', p.l || ''); set('po-h', p.h || '');
-        peuplerMursDispo('po-mur', p.murId); peuplerPiecesDispo('po-piece', p.pieceId);
     } else if (type === 'plfs') {
         set('p-type', p.type); set('p-donne', p.donne); set('p-l', p.l || ''); set('p-larg', p.larg || ''); set('p-s', p.s || ''); set('p-iso', p.iso || 'Non'); set('p-iso-ep', p.isoEp || '');
     } else if (type === 'pieces') {
@@ -1230,9 +927,9 @@ function surfaceFen(f) {
     return u * (parseFloat(f.nb) || 1);
 }
 function nomLot(aid) {
-    if (aid === 'copro') return '🏢 Parties communes';
+    if (aid === 'copro') return '📋 Général';
     const a = db.appts.find(x => x.id === aid);
-    return a ? `🚪 Lot ${a.num}` : '⚠️ Lot supprimé';
+    return a ? `🚪 ${a.num}` : '⚠️ Lot supprimé';
 }
 function libelleNiveau(f) {
     const a = db.appts.find(x => x.id === f.aid);
@@ -1247,8 +944,7 @@ function renderRecapFens() {
         // Reprendre le choix affiché avant de reconstruire la liste, sinon un changement
         // de filtre serait annulé par son propre rendu.
         if (selLot.options.length) recapFiltreLot = selLot.value;
-        selLot.innerHTML = '<option value="">Tous les lots</option><option value="copro">🏢 Parties communes</option>' +
-            db.appts.map(a => `<option value="${a.id}">🚪 Lot ${esc(a.num)}</option>`).join('');
+        selLot.innerHTML = '<option value="">Tous les lots</option>' + optionsCibles();
         selLot.value = [...selLot.options].some(o => o.value === recapFiltreLot) ? recapFiltreLot : '';
         recapFiltreLot = selLot.value;
     }
@@ -1265,7 +961,7 @@ function renderRecapFens() {
         cont.innerHTML = `<div class="recap-groupe"><div class="recap-vide">${db.fens.length ? 'Aucune fenêtre ne correspond à ce filtre.' : 'Aucune fenêtre saisie pour le moment.'}</div></div>`;
         return;
     }
-    // Regroupement par lot, parties communes d'abord puis ordre de création des lots
+    // Regroupement par lot, « Général » d'abord puis ordre de création des lots
     const ordre = ['copro', ...db.appts.map(a => a.id)];
     const groupes = new Map();
     liste.forEach(f => { if (!groupes.has(f.aid)) groupes.set(f.aid, []); groupes.get(f.aid).push(f); });
@@ -1317,10 +1013,10 @@ Object.assign(Actions, {
     },
     recapCopier: async d => {
         const f = trouverFen(d.id); if (!f) return;
-        const options = [{ value: 'copro', label: '🏢 Parties communes' }];
+        const options = [{ value: 'copro', label: '📋 ' + LIBELLE_GENERAL }];
         db.appts.forEach(a => {
             const nivs = (a.type && a.type > 1) ? a.type : 1;
-            for (let n = 0; n < nivs; n++) options.push({ value: `${a.id}|${n}`, label: `🚪 Lot ${a.num}${nivs > 1 ? ' · ' + (n === 0 ? 'Niv. bas' : (n === 1 && nivs === 3) ? 'Niv. inter.' : 'Niv. haut') : ''}` });
+            for (let n = 0; n < nivs; n++) options.push({ value: `${a.id}|${n}`, label: `🚪 ${a.num}${nivs > 1 ? ' · ' + libelleNiv(nivs, n) : ''}` });
         });
         const cible = await Dialogue.choisir({ titre: 'Copier la menuiserie', message: `${f.nom || 'Fenêtre'} — ${f.type || ''} ${f.l && f.h ? f.l + '×' + f.h + ' cm' : ''}`, options, ok: 'Copier' });
         if (!cible) return;
@@ -1409,8 +1105,7 @@ function drawCroquis() {
         txt = `<span style="color:var(--dan); font-weight:800;">⚠️ Écart fermeture : ${err.toFixed(2)} m</span><br><span style="color:var(--ok); font-weight:800;">Surface estimée : ${area.toFixed(1)} m²</span><br><button class="btn-xs" style="margin-top:12px; padding:10px 16px; background:var(--warn-l); color:var(--warn); border:1px solid #FDE68A;" data-act="fermerPolygone" data-cx="${curX}" data-cy="${curY}">🔗 Fermer automatiquement</button>`;
         ctx.beginPath(); ctx.setLineDash([5, 5]); ctx.moveTo(px(endP), py(endP)); ctx.lineTo(px(startP), py(startP)); ctx.strokeStyle = '#EF4444'; ctx.lineWidth = 2; ctx.stroke(); ctx.setLineDash([]);
     } else {
-        let opts = `<option value="copro" ${curAppt === 'copro' ? 'selected' : ''}>🏢 Parties communes</option>`;
-        db.appts.forEach(a => { opts += `<option value="${a.id}" ${curAppt === a.id ? 'selected' : ''}>Lot ${esc(a.num)}</option>`; });
+        const opts = optionsCibles().replace(`value="${esc(curAppt)}"`, `value="${esc(curAppt)}" selected`);
         txt = `<span style="color:var(--ok); font-size:14px; font-weight:800;">✅ Périmètre fermé</span><br><span style="font-size:15px; color:var(--tx);">Surface (Niveau ${curNivInt}) : <b>${area.toFixed(1)} m²</b></span>
             <div style="display:flex; gap:8px; margin-top:12px; align-items:center; justify-content:center; flex-wrap:wrap;">
                 <select id="croquis-apply-target" style="padding:10px; border-radius:8px; border:1px solid var(--bor); font-weight:700; color:var(--tx); background:#fff; max-width:100%;">${opts}</select>
@@ -1436,13 +1131,13 @@ async function appliquerCroquis(area) {
     if (target === 'copro') {
         db.copro.surfcommuns = area; const input = $('copro-surfcommuns'); if (input) input.value = area;
         await upsertDoc('Croquis_Copro_PartiesCommunes.png', b64);
-        toast(`Surface (${area} m²) + plan affectés aux parties communes ✓`);
+        toast(`Surface (${area} m²) + plan affectés à « Général » ✓`);
     } else {
         const apt = db.appts.find(a => a.id === target); if (!apt) return;
         apt.surfs = apt.surfs || {}; apt.surfs[curNivInt] = parseFloat(area);
         apt.surf = Object.values(apt.surfs).reduce((s, v) => s + v, 0).toFixed(1);
         apt.plans = apt.plans || {}; apt.plans[curNivInt] = await upsertDoc(`Croquis_${apt.num}_N${curNivInt}.png`, b64);
-        toast(`Surface N${curNivInt} (${area} m²) + plan affectés au lot ${apt.num} ✓`);
+        toast(`Surface N${curNivInt} (${area} m²) + plan affectés à ${apt.num} ✓`);
     }
     sauvegarderLocal(); renderDocs(); updateDashboard();
 }
@@ -2063,14 +1758,14 @@ function appliquerSurfacePieces() {
     if (curAppt === 'copro') {
         db.copro.surfcommuns = total.toFixed(2);
         const input = $('copro-surfcommuns'); if (input) input.value = db.copro.surfcommuns;
-        sauvegarderLocal(); updateDashboard(); toast(`Surface (${total.toFixed(2)} m²) affectée aux parties communes ✓`);
+        sauvegarderLocal(); updateDashboard(); toast(`Surface (${total.toFixed(2)} m²) affectée à « Général » ✓`);
         return;
     }
     const apt = db.appts.find(a => a.id === curAppt); if (!apt) return;
     apt.surfs = apt.surfs || {}; apt.surfs[curNivInt] = total;
     apt.surf = Object.values(apt.surfs).reduce((s, v) => s + v, 0).toFixed(1);
     sauvegarderLocal(); renderApptsList(); updateDashboard();
-    toast(`Surface N${curNivInt} (${total.toFixed(2)} m²) appliquée au lot ${apt.num} · total ${apt.surf} m²`);
+    toast(`Surface N${curNivInt} (${total.toFixed(2)} m²) appliquée à ${apt.num} · total ${apt.surf} m²`);
 }
 async function enregistrerPlanPieces() {
     const canvas = $('plan-canvas');
@@ -2078,13 +1773,13 @@ async function enregistrerPlanPieces() {
     const b64 = canvas.toDataURL('image/png');
     if (curAppt === 'copro') {
         await upsertDoc('Plan_Copro_PartiesCommunes.png', b64);
-        sauvegarderLocal(); renderDocs(); toast('Plan des parties communes enregistré 📁'); return;
+        sauvegarderLocal(); renderDocs(); toast('Plan de « Général » enregistré 📁'); return;
     }
     const apt = db.appts.find(a => a.id === curAppt); if (!apt) return;
     apt.plans = apt.plans || {};
     apt.plans[curNivInt] = await upsertDoc(`Plan_${apt.num}_N${curNivInt}.png`, b64);
     sauvegarderLocal(); renderDocs(); renderApptsList();
-    toast(`Plan du lot ${apt.num} enregistré 📁`);
+    toast(`Plan de ${apt.num} enregistré 📁`);
 }
 async function genererMursDepuisPieces() {
     const liste = piecesCourantes();
@@ -2133,15 +1828,127 @@ let calPointers = new Map(), calDrag = null, calPinch = null;
 
 const cleCalque = () => `${curAppt || 'copro'}_${curNivInt}`;
 
-function ouvrirCalque() {
+/* Le croquis libre partage ce moteur : le fond est une grille générée à une
+   échelle connue (pas de calibrage), et le contour se trace au doigt, aimanté
+   à la grille, ou segment par segment à partir des cotes relevées.
+   Calques et croquis sont rangés séparément : un lot peut avoir les deux. */
+let calSupport = 'calque';            // 'calque' | 'croquis'
+const enCroquis = () => calSupport === 'croquis';
+const calStore = () => enCroquis() ? db.croquis : db.calques;
+const ECH_CROQUIS = 0.02;             // mètres par pixel de la grille : 1 500 px = 30 m
+const COTE_GRILLE = 1500;
+let aimantGrille = true;
+
+function ouvrirCalque(vue) {
+    calSupport = vue === 'croquis' ? 'croquis' : 'calque';
+    majTextesCalque();
     renderCibleCalque();
     chargerEtatCalque();
 }
+function majTextesCalque() {
+    const c = enCroquis();
+    const t = (id, txt) => { const el = $(id); if (el) el.textContent = txt; };
+    t('cal-titre', c ? 'Croquis libre sur grille' : 'Décalquer un plan existant');
+    t('cal-sous-titre', c ? 'Tracez au doigt sur une grille à l’échelle (1 carreau = 1 m), ou enchaînez des segments cotés.' : 'Chargez le plan du syndic (PDF ou photo), donnez l’échelle, suivez les murs.');
+    t('cal-badge', c ? '✏️ Croquis' : '📄 Calque');
+    t('cal-etapes-hint', c ? 'Ouvrez la grille, tracez le contour au doigt ou par segments cotés, puis relevez vos cotes.' : 'Chargez, calibrez sur une cote connue, puis suivez le contour.');
+    t('cal-vide-ico', c ? '✏️' : '📄');
+    t('cal-vide-titre', c ? 'Aucun croquis pour ce niveau' : 'Aucun plan chargé');
+    const txt = $('cal-vide-txt'); if (txt) txt.innerHTML = c ? 'Une grille de 30 × 30 m s’ouvre :<br>pas d’échelle à régler.' : 'Chargez le plan de l’immeuble ou du lot,<br>en PDF ou en photo.';
+    const vc = $('cal-vide-calque'), vk = $('cal-vide-croquis'); if (vc) vc.hidden = c; if (vk) vk.hidden = !c;
+    document.querySelectorAll('.cal-seul-calque').forEach(el => { el.hidden = c; });
+    document.querySelectorAll('.cal-seul-croquis').forEach(el => { el.hidden = !c; });
+    const ba = $('cal-btn-aimant'); if (ba) ba.classList.toggle('on', aimantGrille);
+}
+function imageGrille() {
+    const c = document.createElement('canvas'); c.width = COTE_GRILLE; c.height = COTE_GRILLE;
+    const g = c.getContext('2d'); const pas = 1 / ECH_CROQUIS;   // pixels par mètre
+    g.fillStyle = '#FFFFFF'; g.fillRect(0, 0, c.width, c.height);
+    const ligne = (pos, couleur, epaisseur) => {
+        g.strokeStyle = couleur; g.lineWidth = epaisseur;
+        g.beginPath(); g.moveTo(pos, 0); g.lineTo(pos, c.height); g.moveTo(0, pos); g.lineTo(c.width, pos); g.stroke();
+    };
+    for (let m = 0; m <= 30; m += 0.5) {
+        const x = Math.round(m * pas) + 0.5;
+        if (m % 5 === 0) ligne(x, '#94A3B8', 2); else if (m % 1 === 0) ligne(x, '#CBD5E1', 1); else ligne(x, '#EEF2F7', 1);
+    }
+    return c.toDataURL('image/png');
+}
+async function demarrerCroquisLibre() {
+    await poserImageCalque(imageGrille());
+    cal.echelle = ECH_CROQUIS; cal.mode = 'tracer';
+    cal.ref = { grille: true, libelle: 'grille du croquis (1 carreau = 1 m)', date: new Date().toISOString().slice(0, 10) };
+    cadrerCroquis(); sauverEtatCalque(); majInterfaceCalque(); dessinerCalque();
+    toast('Touchez les angles du lot, ou utilisez « Segment coté » ✏️', { duree: 3500 });
+}
+// Cadrage de départ : environ 12 m de large, centré sur la grille.
+function cadrerCroquis() {
+    if (!cal.img) return;
+    const { w, h } = tailleCalque();
+    cal.zoom = w / (12 / ECH_CROQUIS);
+    const centre = cal.pts.length ? cal.pts.reduce((a, p) => ({ x: a.x + p.x / cal.pts.length, y: a.y + p.y / cal.pts.length }), { x: 0, y: 0 }) : { x: cal.img.width / 2, y: cal.img.height / 2 };
+    cal.ox = w / 2 - centre.x * cal.zoom; cal.oy = h / 2 - centre.y * cal.zoom;
+}
+// Aimantation : 10 cm, et alignement sur l'horizontale ou la verticale du point précédent.
+function aimanterPointCroquis(p) {
+    if (!aimantGrille) return p;
+    const pas = 0.1 / ECH_CROQUIS;
+    let q = { x: Math.round(p.x / pas) * pas, y: Math.round(p.y / pas) * pas };
+    const prec = cal.pts[cal.pts.length - 1];
+    if (prec) {
+        const dx = q.x - prec.x, dy = q.y - prec.y;
+        const ang = Math.abs(Math.atan2(dy, dx) * 180 / Math.PI);
+        if (ang < 8 || ang > 172) q.y = prec.y;
+        else if (Math.abs(ang - 90) < 8) q.x = prec.x;
+    }
+    return q;
+}
+function basculerAimantGrille() {
+    aimantGrille = !aimantGrille;
+    const b = $('cal-btn-aimant'); if (b) b.classList.toggle('on', aimantGrille);
+    toast(aimantGrille ? 'Aimantation activée : 10 cm et angles droits' : 'Aimantation désactivée : tracé libre');
+}
+const DIRECTIONS = { d: [1, 0], b: [0, 1], g: [-1, 0], h: [0, -1] };
+let derniereDirection = 'd';
+async function ajouterSegmentCote() {
+    if (!cal.img) return;
+    if (!cal.pts.length) {
+        cal.pts.push({ x: cal.img.width / 2, y: cal.img.height / 2 });
+        toast('Point de départ posé au centre de la grille');
+    }
+    const dir = await Dialogue.choisir({
+        titre: 'Segment coté', message: 'Direction du mur à partir du dernier point.',
+        options: [{ value: 'd', label: '→ Vers la droite' }, { value: 'b', label: '↓ Vers le bas' }, { value: 'g', label: '← Vers la gauche' }, { value: 'h', label: '↑ Vers le haut' }, { value: 'a', label: '↗ Autre angle…' }],
+        valeur: derniereDirection, ok: 'Continuer'
+    });
+    if (!dir) { sauverEtatCalque(); majInterfaceCalque(); dessinerCalque(); return; }
+    let vx, vy;
+    if (dir === 'a') {
+        const a = await Dialogue.saisir({ titre: 'Angle du segment', message: '0° = vers la droite, 90° = vers le bas, 180° = vers la gauche, 270° = vers le haut.', unite: 'degrés' });
+        if (a === null) return;
+        const r = parseFloat(a) * Math.PI / 180; vx = Math.cos(r); vy = Math.sin(r);
+    } else { [vx, vy] = DIRECTIONS[dir]; derniereDirection = dir; }
+    const l = await Dialogue.saisir({ titre: 'Longueur du segment', message: 'Longueur relevée sur le terrain.', unite: 'mètres' });
+    const m = parseFloat(l);
+    if (!(m > 0)) { sauverEtatCalque(); majInterfaceCalque(); dessinerCalque(); return; }
+    const prec = cal.pts[cal.pts.length - 1];
+    const nouveau = { x: prec.x + vx * m / ECH_CROQUIS, y: prec.y + vy * m / ECH_CROQUIS };
+    // Revenir au point de départ ferme le contour : on ne double pas le premier point.
+    const ferme = cal.pts.length > 2 && Math.hypot(nouveau.x - cal.pts[0].x, nouveau.y - cal.pts[0].y) * ECH_CROQUIS < 0.05;
+    if (!ferme) cal.pts.push(nouveau);
+    sauverEtatCalque(); majInterfaceCalque(); dessinerCalque();
+    const ecart = cal.pts.length > 2 ? Math.hypot(cal.pts[0].x - nouveau.x, cal.pts[0].y - nouveau.y) * ECH_CROQUIS : null;
+    toast(ferme ? `Contour refermé ✓ · ${surfaceCalque().toFixed(2)} m²` : `Segment de ${m.toFixed(2)} m ajouté${ecart !== null ? ` · ${ecart.toFixed(2)} m jusqu’au départ` : ''}`);
+}
+async function effacerCroquis() {
+    if (!await Dialogue.confirmer({ titre: 'Nouveau croquis ?', message: 'Le croquis de ce niveau (tracé et cotes) sera effacé.', ok: 'Effacer', danger: true })) return;
+    if (cal.media) await Medias.supprimer(cal.media);
+    cal.media = null; cal.img = null; cal.pts = []; cal.mesures = [];
+    sauverEtatCalque(); majInterfaceCalque(); dessinerCalque();
+}
 function renderCibleCalque() {
     const sel = $('cal-target'); if (!sel) return;
-    let html = `<option value="copro">🏢 Copropriété (Parties Communes)</option>`;
-    db.appts.forEach(a => { const t = a.type === 2 ? ' (Duplex)' : a.type === 3 ? ' (Triplex)' : ''; html += `<option value="${a.id}">Lot : ${esc(a.num)}${t}</option>`; });
-    sel.innerHTML = html;
+    sel.innerHTML = optionsCibles();
     if (!curAppt || (curAppt !== 'copro' && !db.appts.some(a => a.id === curAppt))) curAppt = 'copro';
     sel.value = curAppt;
     const nivCont = $('cal-niv-container'); if (!nivCont) return;
@@ -2159,7 +1966,7 @@ Actions.calNiv = d => { curNivInt = parseInt(d.i); renderCibleCalque(); chargerE
 function changerCibleCalque(val) { curAppt = val; curNivInt = 0; renderCibleCalque(); chargerEtatCalque(); }
 
 function chargerEtatCalque() {
-    const etat = db.calques[cleCalque()];
+    const etat = calStore()[cleCalque()];
     cal.pts = []; cal.mesures = []; cal.calib = []; cal.ref = null; cal.gabarit = null; cal.echelle = 0; cal.img = null; cal.media = null; cal.mode = 'tracer';
     cal.zoom = 1; cal.ox = 0; cal.oy = 0; cal.pdfDoc = null; cal.page = 1; cal.nbPages = 1; cal.chargement = false;
     if (etat && etat.media) {
@@ -2171,16 +1978,16 @@ function chargerEtatCalque() {
             // afficherait « aucun plan » alors que l'échelle et le tracé sont là.
             cal.chargement = true;
             const img = new Image();
-            img.onload = () => { cal.img = img; cal.chargement = false; recentrerCalque(); majInterfaceCalque(); };
-            img.onerror = () => { cal.chargement = false; majInterfaceCalque(); toast('⚠️ Plan du calque introuvable'); };
+            img.onload = () => { cal.img = img; cal.chargement = false; if (enCroquis()) { cadrerCroquis(); dessinerCalque(); } else recentrerCalque(); majInterfaceCalque(); };
+            img.onerror = () => { cal.chargement = false; majInterfaceCalque(); toast('⚠️ Plan introuvable'); };
             img.src = src;
         }
     }
     majInterfaceCalque(); dessinerCalque();
 }
 function sauverEtatCalque() {
-    if (!cal.media) { delete db.calques[cleCalque()]; }
-    else db.calques[cleCalque()] = { media: cal.media, echelle: cal.echelle, ref: cal.ref, gabarit: cal.gabarit ? { ...cal.gabarit } : null, pts: cal.pts.map(p => ({ ...p })), mesures: cal.mesures.map(m => ({ ...m })) };
+    if (!cal.media) { delete calStore()[cleCalque()]; }
+    else calStore()[cleCalque()] = { media: cal.media, echelle: cal.echelle, ref: cal.ref, gabarit: cal.gabarit ? { ...cal.gabarit } : null, pts: cal.pts.map(p => ({ ...p })), mesures: cal.mesures.map(m => ({ ...m })) };
     sauvegarderLocal();
 }
 
@@ -2423,10 +2230,11 @@ async function poserPointCalque(p) {
         dessinerCalque();
         return;
     }
-    cal.pts.push(p);
+    cal.pts.push(enCroquis() ? aimanterPointCroquis(p) : p);
     sauverEtatCalque(); majInterfaceCalque(); dessinerCalque();
 }
 async function lancerCalibrage() {
+    if (enCroquis()) { toast('La grille du croquis est déjà à l’échelle : 1 carreau = 1 m'); return; }
     if (!cal.img) { toast('Chargez d’abord un plan'); return; }
     const pieces = piecesCourantes();
     if (pieces.length) {
@@ -2570,9 +2378,9 @@ async function reprendrePlanExistant() {
         if (options.some(o => o.media === etat.media)) return;
         const [aid, niv] = cle.split('_');
         const apt = db.appts.find(a => a.id === aid);
-        const ou = aid === 'copro' ? 'parties communes' : (apt ? `lot ${apt.num}` : 'lot supprimé');
+        const ou = aid === 'copro' ? 'Général' : (apt ? apt.num : 'lot supprimé');
         const ech = etat.echelle ? `échelle réglée${etat.ref && etat.ref.libelle ? ' sur ' + etat.ref.libelle : ''}` : 'sans échelle';
-        options.push({ value: cle, media: etat.media, label: `Plan du ${ou} · N${niv} — ${ech}` });
+        options.push({ value: cle, media: etat.media, label: `Plan de ${ou} · N${niv} — ${ech}` });
     });
     if (!options.length) { toast('Aucun autre plan chargé dans ce dossier'); return; }
     const choix = await Dialogue.choisir({ titre: 'Reprendre un plan', message: 'Le plan et son échelle seront repris pour la cible en cours. Votre tracé reste propre à chaque lot.', options: options.map(o => ({ value: o.value, label: o.label })), ok: 'Reprendre' });
@@ -2622,7 +2430,11 @@ function perimetreCalque() {
 
 function majInterfaceCalque() {
     const aPlan = !!cal.img;
-    const etapes = [
+    const etapes = enCroquis() ? [
+        { n: '1', lbl: 'Ouvrir la grille', faite: aPlan },
+        { n: '2', lbl: 'Tracer', faite: cal.pts.length > 2, active: aPlan && cal.mode === 'tracer' },
+        { n: '3', lbl: 'Coter', faite: cal.mesures.length > 0, active: aPlan && cal.mode === 'mesurer' }
+    ] : [
         { n: '1', lbl: 'Charger', faite: aPlan },
         { n: '2', lbl: 'Calibrer', faite: !!cal.echelle, active: aPlan && cal.mode === 'calibrer' },
         { n: '3', lbl: 'Tracer', faite: cal.pts.length > 2, active: aPlan && !!cal.echelle && cal.mode === 'tracer' }
@@ -2632,8 +2444,8 @@ function majInterfaceCalque() {
     const vide = $('cal-vide');
     if (vide) {
         vide.hidden = aPlan;
-        const titre = vide.querySelector('div:nth-child(2)');
-        if (titre) titre.textContent = cal.chargement ? 'Chargement du plan…' : 'Aucun plan chargé';
+        const titre = $('cal-vide-titre');
+        if (titre) titre.textContent = cal.chargement ? 'Chargement…' : (enCroquis() ? 'Aucun croquis pour ce niveau' : 'Aucun plan chargé');
     }
     const barre = $('cal-barre'); if (barre) barre.hidden = !aPlan;
     const zoom = $('cal-zoom'); if (zoom) zoom.hidden = !aPlan;
@@ -2644,7 +2456,9 @@ function majInterfaceCalque() {
     if (bandeau) {
         bandeau.hidden = !aPlan;
         bandeau.classList.toggle('absente', !cal.echelle);
-        if (aPlan) {
+        if (aPlan && enCroquis()) {
+            bandeau.innerHTML = `<div class="cal-ech-txt"><b>Grille à l’échelle</b><small>1 carreau = 1 m · trait fort tous les 5 m · aimantation ${aimantGrille ? '10 cm et angles droits' : 'désactivée'}</small></div>`;
+        } else if (aPlan) {
             if (cal.echelle) {
                 const r = cal.ref;
                 const quand = r && r.date ? ' le ' + r.date.split('-').reverse().join('/') : '';
@@ -2706,6 +2520,7 @@ function majInterfaceCalque() {
             }
             else if (!cal.echelle) res.innerHTML = '📏 <b>Échelle à régler</b><br><span style="font-size:12px;">Touchez « Calibrer » : calez une pièce mesurée, ou pointez les deux bouts d’une cote connue.</span>';
             else if (cal.mode === 'mesurer') res.innerHTML = `📐 <b>Relevé de cotes</b><br><span style="font-size:12px;">Pointez deux extrémités : la cote est enregistrée avec son nom. ${cal.calib.length === 1 ? 'Premier point posé…' : ''}</span>`;
+            else if (cal.pts.length < 3 && enCroquis()) res.innerHTML = `✏️ <b>Tracez le contour</b><br><span style="font-size:12px;">Touchez les angles, ou « Segment coté » pour enchaîner les longueurs relevées (${cal.pts.length} point(s)). Glissez pour déplacer, pincez pour zoomer.</span>`;
             else if (cal.pts.length < 3) res.innerHTML = `✅ Échelle réglée<br><span style="font-size:12px;">Touchez les angles du lot pour tracer son contour (${cal.pts.length} point(s) posé(s)). Glissez pour déplacer, pincez pour zoomer.</span>`;
             else res.innerHTML = `Surface relevée : <span class="cal-surf">${surfaceCalque().toFixed(2)} m²</span><br>Périmètre <b>${perimetreCalque().toFixed(2)} m</b> · ${cal.pts.length} points`;
         }
@@ -2715,7 +2530,7 @@ function majInterfaceCalque() {
     const contourPret = !!(cal.echelle && cal.pts.length > 2);
     const bs = $('cal-btn-surface'), bmu = $('cal-btn-murs');
     if (bs) bs.hidden = !contourPret;
-    if (bmu) bmu.hidden = !contourPret;
+    if (bmu) bmu.hidden = !contourPret || enCroquis();
 }
 
 function dessinerCalque(canvasCible) {
@@ -2778,8 +2593,11 @@ function dessinerCalque(canvasCible) {
     }
 
     // Les murs du calque sont mémorisés en mètres : l'échelle les ramène aux pixels de l'image.
-    if (cal.echelle) dessinerMursTraces(ctx, 'calque', p => versEcran({ x: p.x / cal.echelle, y: p.y / cal.echelle }));
-    dessinerGommettes(ctx, 'calque', p => versEcran(p));
+    // Murs et gommettes sont repérés sur le calque : le croquis libre a son propre repère.
+    if (!enCroquis()) {
+        if (cal.echelle) dessinerMursTraces(ctx, 'calque', p => versEcran({ x: p.x / cal.echelle, y: p.y / cal.echelle }));
+        dessinerGommettes(ctx, 'calque', p => versEcran(p));
+    }
 
     // Cotes enregistrées
     cal.mesures.forEach(m => {
@@ -2837,28 +2655,29 @@ function appliquerSurfaceCalque() {
     if (curAppt === 'copro') {
         db.copro.surfcommuns = s.toFixed(2);
         const input = $('copro-surfcommuns'); if (input) input.value = db.copro.surfcommuns;
-        sauvegarderLocal(); updateDashboard(); toast(`Surface (${s.toFixed(2)} m²) affectée aux parties communes ✓`);
+        sauvegarderLocal(); updateDashboard(); toast(`Surface (${s.toFixed(2)} m²) affectée à « Général » ✓`);
         return;
     }
     const apt = db.appts.find(a => a.id === curAppt); if (!apt) return;
     apt.surfs = apt.surfs || {}; apt.surfs[curNivInt] = s;
     apt.surf = Object.values(apt.surfs).reduce((x, v) => x + v, 0).toFixed(1);
     sauvegarderLocal(); renderApptsList(); updateDashboard();
-    toast(`Surface N${curNivInt} (${s.toFixed(2)} m²) appliquée au lot ${apt.num} · total ${apt.surf} m²`);
+    toast(`Surface N${curNivInt} (${s.toFixed(2)} m²) appliquée à ${apt.num} · total ${apt.surf} m²`);
 }
 async function enregistrerPlanCalque() {
     const canvas = $('calque-canvas');
     if (!canvas || !cal.img) { toast('Aucun plan à enregistrer'); return; }
     const b64 = canvas.toDataURL('image/png');
+    const prefixe = enCroquis() ? 'Croquis' : 'Calque';
     if (curAppt === 'copro') {
-        await upsertDoc('Calque_Copro_PartiesCommunes.png', b64);
-        sauvegarderLocal(); renderDocs(); toast('Calque enregistré dans les documents 📁'); return;
+        await upsertDoc(`${prefixe}_General.png`, b64);
+        sauvegarderLocal(); toast('Plan enregistré 📁'); return;
     }
     const apt = db.appts.find(a => a.id === curAppt); if (!apt) return;
     apt.plans = apt.plans || {};
-    apt.plans[curNivInt] = await upsertDoc(`Calque_${apt.num}_N${curNivInt}.png`, b64);
+    apt.plans[curNivInt] = await upsertDoc(`${prefixe}_${apt.num}_N${curNivInt}.png`, b64);
     sauvegarderLocal(); renderDocs(); renderApptsList();
-    toast(`Calque du lot ${apt.num} enregistré 📁`);
+    toast(`Plan de ${apt.num} enregistré 📁`);
 }
 async function genererMursDepuisCalque() {
     if (cal.pts.length < 3 || !cal.echelle) { toast('Calibrez puis tracez au moins trois points'); return; }
@@ -2876,50 +2695,100 @@ async function genererMursDepuisCalque() {
 }
 
 /* ==========================================================================
-   8. MODE BUREAU
+   8. SURFACES HABITABLES
+   Une surface retenue par lot et par niveau (apt.surfs, total dans apt.surf ;
+   « Général » dans copro.surfcommuns). Elle se reprend d'une source mesurée
+   ou se saisit, et le choix reste visible à côté des autres sources.
    ========================================================================== */
-function renderBureauTarget() {
-    const sel = $('bur-target'); if (!sel) return; const val = sel.value;
-    let html = `<option value="copro">🏢 Parties Communes (Copro)</option>`;
-    db.appts.forEach(a => { const typeText = a.type === 2 ? ' (Duplex)' : a.type === 3 ? ' (Triplex)' : ''; html += `<option value="${a.id}">Lot : ${esc(a.num)}${typeText}</option>`; });
-    sel.innerHTML = html; if (val && [...sel.options].some(o => o.value === val)) sel.value = val;
+const surfacePiecesNiveau = (aid, niv) => db.pieces.filter(p => p.aid === aid && (p.nivInt || 0) === niv).reduce((s, p) => s + surfacePiece(p), 0);
+function surfaceContour(etat) {
+    if (!etat || !etat.echelle || !etat.pts || etat.pts.length < 3) return 0;
+    let a = 0;
+    for (let i = 0; i < etat.pts.length; i++) { const p = etat.pts[i], q = etat.pts[(i + 1) % etat.pts.length]; a += p.x * q.y - q.x * p.y; }
+    return Math.abs(a) / 2 * etat.echelle * etat.echelle;
 }
-function sauverMurBureau() {
-    const targetId = $('bur-target').value; const L = $('bur-l').value; const H = $('bur-h').value;
-    if (!L || !H) { toast('⚠️ Veuillez saisir L et H'); $(L ? 'bur-h' : 'bur-l').focus(); return; }
-    db.murs.push({ id: Date.now(), aid: targetId, nivInt: 0, ori: $('bur-ori').value, mat: $('bur-mat').value, donne: $('bur-donne').value, iso: $('bur-iso').value, isoEp: $('bur-iso-ep').value, l: L, h: H, ep: '', doub: 'ABSENT' });
-    sauvegarderLocal(); $('bur-l').value = ''; $('bur-l').focus(); toast('Mur ajouté ✓'); renderBureauList(); updateDashboard();
+function sourcesSurface(aid, niv) {
+    const cle = `${aid}_${niv}`;
+    return [
+        { id: 'pieces', lbl: '🧩 Pièces mesurées', v: surfacePiecesNiveau(aid, niv) },
+        { id: 'calque', lbl: '📄 Contour du calque', v: surfaceContour(db.calques[cle]) },
+        { id: 'croquis', lbl: '✏️ Contour du croquis', v: surfaceContour(db.croquis[cle]) }
+    ].filter(x => x.v > 0);
 }
-function renderBureauList() {
-    const cont = $('bur-list'); if (!cont) return;
-    if (db.murs.length === 0) { cont.innerHTML = '<div style="text-align:center; padding:20px; color:#64748b;">Aucun mur saisi pour le moment.</div>'; return; }
-    const sortedMurs = [...db.murs].sort((a, b) => (a.aid === 'copro' ? -1 : b.aid === 'copro' ? 1 : 0));
-    cont.innerHTML = sortedMurs.map(x => {
-        const aptObj = db.appts.find(a => a.id === x.aid); const lotName = x.aid === 'copro' ? '🏢 Communs' : `🚪 Lot ${esc(aptObj ? aptObj.num : '?')}`;
-        return `<div class="item-row" style="padding:10px; align-items:center;">
-            <div style="width:90px; flex-shrink:0;"><span class="badge" style="background:#E2E8F0; color:#0F172A;">${lotName}</span></div>
-            <div style="flex:1; padding-left:10px; min-width:0;">
-                <div style="font-weight:800; font-size:13px; color:var(--tx);">${esc(x.ori)} | ${esc(x.mat || '')}</div>
-                <div style="font-size:12px; color:var(--tx2);">Dim: ${esc(x.l)}x${esc(x.h)}m ${x.iso !== 'Non' && x.iso ? '| Iso: ' + esc(x.iso) : ''}</div>
-            </div>
-            <button class="ico-btn dan" data-act="suppMurBureau" data-id="${x.id}">❌</button>
-        </div>`;
-    }).join('');
+function surfaceNiveauRetenue(aid, niv) {
+    if (aid === 'copro') return parseFloat(db.copro.surfcommuns) || 0;
+    const a = db.appts.find(x => x.id === aid); if (!a) return 0;
+    if (a.surfs && a.surfs[niv] !== undefined) return parseFloat(a.surfs[niv]) || 0;
+    return niv === 0 && (!a.type || a.type < 2) ? (parseFloat(a.surf) || 0) : 0;
 }
-Actions.suppMurBureau = d => {
-    const idx = db.murs.findIndex(m => String(m.id) === String(d.id)); if (idx < 0) return;
-    const item = db.murs[idx]; db.murs.splice(idx, 1); sauvegarderLocal(); renderBureauList(); updateDashboard();
-    toastAnnuler('Mur supprimé', () => { db.murs.splice(idx, 0, item); sauvegarderLocal(); renderBureauList(); updateDashboard(); });
-};
+function retenirSurface(aid, niv, valeur) {
+    const v = Math.round((parseFloat(valeur) || 0) * 100) / 100;
+    if (aid === 'copro') db.copro.surfcommuns = v ? v.toFixed(2) : '';
+    else {
+        const a = db.appts.find(x => x.id === aid); if (!a) return;
+        a.surfs = a.surfs || {}; a.surfs[niv] = v;
+        a.surf = Object.values(a.surfs).reduce((s, x) => s + (parseFloat(x) || 0), 0).toFixed(2);
+    }
+    sauvegarderLocal(); renderSurfaces(); updateDashboard();
+}
+function renderSurfaces() {
+    const cont = $('sh-liste'); if (!cont) return;
+    const cibles = [{ id: 'copro', nom: '📋 ' + LIBELLE_GENERAL, niv: 1 }, ...db.appts.map(a => ({ id: a.id, nom: '🚪 ' + a.num, niv: a.type > 1 ? a.type : 1, type: a.type }))];
+    let total = 0;
+    cont.innerHTML = cibles.map(c => {
+        const lignes = [];
+        for (let n = 0; n < c.niv; n++) {
+            const ret = surfaceNiveauRetenue(c.id, n); total += ret;
+            const sources = sourcesSurface(c.id, n);
+            if (c.id === 'copro' && !ret && !sources.length) continue;
+            lignes.push(`<div class="sh-niveau">
+                ${c.niv > 1 ? `<div class="sh-niv-lbl">${libelleNiv(c.type, n)}</div>` : ''}
+                <div class="sh-retenue"><span>Surface retenue</span><b>${ret ? ret.toFixed(2) + ' m²' : '—'}</b>
+                    <button class="ico-btn acc" title="Saisir" data-act="saisirSurface" data-id="${esc(c.id)}" data-niv="${n}">✏️</button></div>
+                ${sources.map(s => `<div class="sh-source ${Math.abs(s.v - ret) < 0.005 ? 'retenue' : ''}">
+                    <span>${s.lbl}</span><b>${s.v.toFixed(2)} m²</b>
+                    ${Math.abs(s.v - ret) < 0.005 ? '<span class="sh-ok">✓ retenue</span>' : `<button class="btn-xs btn-soft" data-act="retenirSource" data-id="${esc(c.id)}" data-niv="${n}" data-v="${s.v.toFixed(4)}">Retenir</button>`}
+                </div>`).join('')}
+            </div>`);
+        }
+        if (!lignes.length) return '';
+        return `<div class="sh-carte"><div class="sh-carte-hd">${esc(c.nom)}</div>${lignes.join('')}</div>`;
+    }).join('') || '<div class="recap-vide">Aucune surface pour l’instant. Mesurez des pièces, tracez un contour ou saisissez une surface.</div>';
+    const t = $('sh-total'); if (t) t.innerHTML = `Total retenu : <b>${total.toFixed(2)} m²</b>`;
+    renderCibleSurfaces();
+}
+function renderCibleSurfaces() {
+    const sel = $('sh-target'); if (!sel) return;
+    sel.innerHTML = optionsCibles();
+    if (!curAppt || (curAppt !== 'copro' && !db.appts.some(a => a.id === curAppt))) curAppt = 'copro';
+    sel.value = curAppt;
+    const nc = $('sh-niv-container'); if (!nc) return;
+    const apt = db.appts.find(a => a.id === curAppt);
+    if (apt && apt.type > 1) {
+        if (curNivInt >= apt.type) curNivInt = 0;
+        nc.innerHTML = '<div class="niv-row">' + Array.from({ length: apt.type }, (_, i) => `<button class="niv-btn ${curNivInt === i ? 'niv-on' : 'niv-off'}" data-act="shNiv" data-i="${i}">${libelleNiv(apt.type, i)}</button>`).join('') + '</div>';
+    } else { curNivInt = 0; nc.innerHTML = ''; }
+}
+function changerCibleSurfaces(val) { curAppt = val; curNivInt = 0; renderCibleSurfaces(); }
+Object.assign(Actions, {
+    shNiv: d => { curNivInt = parseInt(d.i); renderCibleSurfaces(); },
+    retenirSource: d => { retenirSurface(d.id, parseInt(d.niv), d.v); toast(`Surface retenue : ${parseFloat(d.v).toFixed(2)} m² ✓`); },
+    saisirSurface: async d => {
+        const niv = parseInt(d.niv); const actuelle = surfaceNiveauRetenue(d.id, niv);
+        const v = await Dialogue.saisir({ titre: 'Surface habitable', message: `${nomCible(d.id)} — saisie directe (m²).`, valeur: actuelle ? actuelle.toFixed(2) : '', unite: 'm²' });
+        if (v === null) return;
+        retenirSurface(d.id, niv, v); toast('Surface enregistrée ✓');
+    }
+});
 
 /* ==========================================================================
-   9. SYNTHÈSE — schéma bâtiment, totaux
+   9. TOTAUX — tableau triable des murs, plafonds, planchers et fenêtres
    ========================================================================== */
 function renderTotauxTable() {
     const cat = $('totaux-category').value; const cont = $('totaux-table-container');
     if (!db[cat] || db[cat].length === 0) { cont.innerHTML = '<div style="padding:24px; text-align:center; color:var(--tx2); font-weight:600;">Aucune donnée pour cette catégorie.</div>'; return; }
     const data = db[cat].map(item => {
-        const apt = db.appts.find(a => a.id === item.aid); const aptNum = item.aid === 'copro' ? 'Communs' : (apt ? apt.num : '?'); let surf = 0;
+        const aptNum = item.aid === 'copro' ? 'Général' : nomCible(item.aid); let surf = 0;
         if (cat === 'murs' || cat === 'portes') surf = (parseFloat(item.l) || 0) * (parseFloat(item.h) || 0);
         else if (cat === 'fens') { let fSurf = parseFloat(item.surf); if (isNaN(fSurf)) fSurf = item.type === 'Hublot' ? (Math.PI * Math.pow((parseFloat(item.diam) || 0) / 2, 2) / 10000) : ((parseFloat(item.l) || 0) * (parseFloat(item.h) || 0)) / 10000; surf = fSurf * (parseFloat(item.nb) || 1); }
         else if (cat === 'plfs' || cat === 'plas') surf = item.s ? parseFloat(item.s) : (parseFloat(item.l) || 0) * (parseFloat(item.larg) || 0);
@@ -2953,35 +2822,8 @@ function renderTotauxTable() {
 function sortTotaux(col) { if (totauxSortCol === col) totauxSortAsc = !totauxSortAsc; else { totauxSortCol = col; totauxSortAsc = true; } renderTotauxTable(); }
 Actions.sortTotaux = d => sortTotaux(d.col);
 
-function renderBIM() {
-    const cont = $('bim-container');
-    if (db.appts.length === 0) { cont.innerHTML = '<div style="text-align:center; padding:20px; color:var(--tx2);">Ajoutez des échantillons pour voir la modélisation.</div>'; return; }
-    let html = '';
-    const bats = [...new Set(db.appts.map(a => a.bat || '1'))].sort();
-    const floorOrder = { 'Sous-sol': -1, 'RDC': 0, 'Combles': 999 };
-    const getFloorVal = f => floorOrder[f] !== undefined ? floorOrder[f] : (f && f.startsWith('R+') ? parseInt(f.replace('R+', '')) : 0);
-    bats.forEach(b => {
-        const apptsBat = db.appts.filter(a => (a.bat || '1') === b); const floors = {};
-        apptsBat.forEach(a => { const f = a.etage || 'RDC'; (floors[f] = floors[f] || []).push(a); });
-        const sortedFloors = Object.keys(floors).sort((x, y) => getFloorVal(y) - getFloorVal(x));
-        html += `<div class="card" style="padding:15px; margin-top:15px;"><h3 style="color:var(--acc); margin-bottom:15px; text-align:center;">🏢 Bâtiment ${esc(b)}</h3><div style="display:flex; flex-direction:column; gap:5px; align-items:center;">`;
-        let totSurf = 0;
-        sortedFloors.forEach(f => {
-            html += `<div style="display:flex; gap:5px; width:100%; justify-content:center;"><div style="width:60px; font-weight:bold; font-size:12px; color:var(--tx2); display:flex; align-items:center; justify-content:flex-end; padding-right:10px;">${esc(f)}</div><div style="display:flex; gap:5px; flex:1; flex-wrap:wrap;">`;
-            floors[f].forEach(a => { totSurf += parseFloat(a.surf || 0); const w = Math.max(50, Math.min((parseFloat(a.surf || 40) * 1.5), 150)); html += `<div class="tetris-block" style="width:${w}px;"><div>${esc(a.num)}</div><div style="font-size:9px; opacity:0.8;">${a.surf ? esc(a.surf) + 'm²' : ''}</div></div>`; });
-            html += `</div></div>`;
-        });
-        const nbEtagesDeclares = parseInt(db.copro.etages) || sortedFloors.length; const surfEstimee = (totSurf / sortedFloors.length) * nbEtagesDeclares;
-        html += `</div><div style="margin-top:20px; padding-top:15px; border-top:1px dashed var(--bor); text-align:center;">
-            <div style="font-size:12px; color:var(--tx2);">Surface Échantillonnée</div><div style="font-size:20px; font-weight:900; color:var(--ok);">${totSurf.toFixed(1)} m²</div>
-            <div style="font-size:12px; color:var(--tx2); margin-top:12px;">Extrapolation estimée Bâtiment (Basée sur ${nbEtagesDeclares} niveaux)</div><div style="font-size:20px; font-weight:900; color:#D97706;">~ ${surfEstimee.toFixed(0)} m²</div>
-            <div style="font-size:11px; color:#B45309; margin-top:6px;">⚠️ Estimation indicative (moyenne des niveaux saisis × étages déclarés) — ne pas utiliser comme valeur certifiée.</div></div></div>`;
-    });
-    cont.innerHTML = html;
-}
-
 /* ==========================================================================
-   10. CALCULATRICE GÉOMÉTRIQUE (pignon, rampant, surface habitable)
+   10. CALCULATRICE SOUS COMBLES (pignon, rampant, surface habitable)
    ========================================================================== */
 function runCalc() {
     const L = parseFloat($('calc-L').value), l = parseFloat($('calc-l').value), h = parseFloat($('calc-h').value), H = parseFloat($('calc-H').value), proj = parseFloat($('calc-proj').value) || 0;
@@ -3007,28 +2849,142 @@ function runCalc() {
     $('row-calc-plat').style.display = l_plat > 0 ? 'flex' : 'none'; resDiv.style.display = 'block';
 }
 function applyHabSurface() {
-    if (!curAppt || curAppt === 'copro') { toast('⚠️ Sélectionnez un appartement dans le contexte de saisie'); return; }
     if (!lastCalc.sHab) return;
-    const apt = db.appts.find(a => a.id === curAppt); if (!apt) return;
-    apt.surfs = apt.surfs || {}; apt.surfs[curNivInt] = parseFloat(lastCalc.sHab);
-    apt.surf = Object.values(apt.surfs).reduce((s, v) => s + v, 0).toFixed(1);
-    sauvegarderLocal(); updateDashboard();
-    toast(`Surface habitable N${curNivInt} (${lastCalc.sHab} m²) appliquée au lot ${apt.num} · Total : ${apt.surf} m²`);
+    if (!curAppt) curAppt = 'copro';
+    retenirSurface(curAppt, curNivInt, lastCalc.sHab);
+    toast(`Surface habitable (${lastCalc.sHab} m²) retenue pour ${nomCible(curAppt)} ✓`);
 }
 function addCalc(type) {
     if (!curAppt) curAppt = 'copro';
     const el = { id: Date.now(), aid: curAppt, nivInt: curNivInt };
-    if (type === 'mur') { Object.assign(el, { mat: 'Inconnu', ori: '', donne: 'Extérieur', l: $('calc-L').value, h: $('calc-h').value, ep: '', isoEp: '', doub: 'ABSENT', iso: 'Non' }); db.murs.push(el); toast('Mur Façade ajouté. Modifiez-le ✏️'); }
-    else if (type === 'pig') { const l = $('calc-l').value; Object.assign(el, { mat: 'Inconnu', ori: '', donne: 'Extérieur', l, h: (parseFloat(lastCalc.sPig) / parseFloat(l)).toFixed(3), ep: '', isoEp: '', doub: 'ABSENT', iso: 'Non' }); db.murs.push(el); toast('Mur Pignon ajouté. Modifiez-le ✏️'); }
-    else if (type === 'ramp') { Object.assign(el, { type: 'Combles aménagés sous rampants', donne: 'Extérieur', s: lastCalc.sRamp, iso: 'Non', isoEp: '' }); db.plfs.push(el); toast('Plafond rampant ajouté. Modifiez-le ✏️'); }
-    else if (type === 'plat') { Object.assign(el, { type: 'Inconnu', donne: 'Combles perdus', s: lastCalc.sPlat, iso: 'Non', isoEp: '' }); db.plfs.push(el); toast('Plafond plat ajouté. Modifiez-le ✏️'); }
+    if (type === 'mur') { Object.assign(el, { mat: 'Inconnu', ori: '', donne: 'Extérieur', l: $('calc-L').value, h: $('calc-h').value, ep: '', isoEp: '', doub: 'ABSENT', iso: 'Non' }); db.murs.push(el); toast('Mur de façade ajouté dans Surfaces › Murs ✏️'); }
+    else if (type === 'pig') { const l = $('calc-l').value; Object.assign(el, { mat: 'Inconnu', ori: '', donne: 'Extérieur', l, h: (parseFloat(lastCalc.sPig) / parseFloat(l)).toFixed(3), ep: '', isoEp: '', doub: 'ABSENT', iso: 'Non' }); db.murs.push(el); toast('Mur pignon ajouté dans Surfaces › Murs ✏️'); }
+    else if (type === 'ramp') { Object.assign(el, { type: 'Combles aménagés sous rampants', donne: 'Extérieur', s: lastCalc.sRamp, iso: 'Non', isoEp: '' }); db.plfs.push(el); toast('Plafond rampant ajouté dans Surfaces › Plafonds ✏️'); }
+    else if (type === 'plat') { Object.assign(el, { type: 'Inconnu', donne: 'Combles perdus', s: lastCalc.sPlat, iso: 'Non', isoEp: '' }); db.plfs.push(el); toast('Plafond plat ajouté dans Surfaces › Plafonds ✏️'); }
     sauvegarderLocal(); renderElementsList(type === 'mur' || type === 'pig' ? 'murs' : 'plfs');
     if (type === 'mur' || type === 'pig') drawCroquis();
     if (curAppt !== 'copro') updateApptBadges(curAppt); updateDashboard();
 }
 
 /* ==========================================================================
-   11. EXPORT / IMPORT / E-MAILS
+   11. PHOTOS D'ÉQUIPEMENTS
+   Chaque photo est rangée à la prise : lot, type d'équipement, numéro de
+   l'appareil (Chaudière 1, Chaudière 2…) et vue (ensemble ou plaque).
+   Un appareil = un dossier dans le ZIP, prêt pour une analyse au bureau.
+   ========================================================================== */
+const TYPES_EQUIPEMENT = [
+    { id: 'chaudiere', lbl: 'Chaudière', ico: '🔥' },
+    { id: 'chauffe-eau', lbl: 'Chauffe-eau', ico: '🚿' },
+    { id: 'pac', lbl: 'Pompe à chaleur', ico: '🌀' },
+    { id: 'radiateur', lbl: 'Radiateur', ico: '♨️' },
+    { id: 'ventilation', lbl: 'Ventilation', ico: '💨' },
+    { id: 'regulation', lbl: 'Régulation', ico: '🎛️' },
+    { id: 'autre', lbl: 'Autre', ico: '📎' }
+];
+const VUES_PHOTO = { ensemble: 'Vue d’ensemble', plaque: 'Plaque signalétique' };
+const typeEquip = id => TYPES_EQUIPEMENT.find(t => t.id === id) || TYPES_EQUIPEMENT[TYPES_EQUIPEMENT.length - 1];
+let phType = 'chaudiere', phVue = 'ensemble', phNum = null;
+const numsEquip = (aid, type) => db.photos.filter(p => p.aid === aid && p.type === type).map(p => p.n || 1);
+const dernierNum = (aid, type) => Math.max(0, ...numsEquip(aid, type));
+
+function changerCiblePhotos(val) { curAppt = val; phNum = null; renderPhotos(); }
+function renderPhotos() {
+    const sel = $('ph-target'); if (!sel) return;
+    if (!curAppt || (curAppt !== 'copro' && !db.appts.some(a => a.id === curAppt))) curAppt = 'copro';
+    sel.innerHTML = optionsCibles(); sel.value = curAppt;
+    if (phNum === null) phNum = Math.max(1, dernierNum(curAppt, phType));
+    const t = typeEquip(phType);
+    $('ph-types').innerHTML = `
+        <div class="ph-chips">${TYPES_EQUIPEMENT.map(x => `<button type="button" class="piece-chip ${x.id === phType ? 'on' : ''}" data-act="phType" data-id="${x.id}">${x.ico} ${esc(x.lbl)}</button>`).join('')}</div>
+        <div class="ph-equip">
+            <span>Appareil : <b>${t.ico} ${esc(t.lbl)} ${phNum}</b>${numsEquip(curAppt, phType).includes(phNum) ? '' : ' <small>(nouveau)</small>'}</span>
+            <span class="ph-equip-btns">
+                ${phNum > 1 ? `<button class="btn-xs btn-soft" data-act="phNum" data-d="-1">◀</button>` : ''}
+                ${phNum <= dernierNum(curAppt, phType) ? `<button class="btn-xs btn-soft" data-act="phNum" data-d="1">${phNum === dernierNum(curAppt, phType) ? '＋ Autre appareil' : '▶'}</button>` : ''}
+            </span>
+        </div>
+        <div class="niv-row">${Object.entries(VUES_PHOTO).map(([k, v]) => `<button class="niv-btn ${phVue === k ? 'niv-on' : 'niv-off'}" data-act="phVue" data-v="${k}">${k === 'plaque' ? '🏷️' : '🖼️'} ${v}</button>`).join('')}</div>`;
+    renderListePhotos();
+}
+function renderListePhotos() {
+    const cont = $('ph-liste'); if (!cont) return;
+    const info = $('ph-info'); if (info) info.textContent = db.photos.length ? `${db.photos.length} photo(s)` : '';
+    if (!db.photos.length) { cont.innerHTML = '<div class="recap-vide">Aucune photo pour l’instant.</div>'; return; }
+    const ordre = ['copro', ...db.appts.map(a => a.id)];
+    const cles = [...new Set(db.photos.map(p => p.aid))].sort((a, b) => ordre.indexOf(a) - ordre.indexOf(b));
+    cont.innerHTML = cles.map(aid => {
+        const duLot = db.photos.filter(p => p.aid === aid);
+        const equips = [...new Set(duLot.map(p => `${p.type}|${p.n || 1}`))];
+        return `<div class="ph-lot"><div class="ph-lot-hd">${esc(nomLot(aid))} <small>${duLot.length} photo(s)</small></div>
+            ${equips.map(k => {
+                const [type, n] = k.split('|'); const t = typeEquip(type);
+                const ph = duLot.filter(p => p.type === type && String(p.n || 1) === n);
+                return `<div class="ph-equip-bloc"><div class="ph-equip-titre">${t.ico} ${esc(t.lbl)} ${esc(n)}</div>
+                    <div class="ph-vignettes">${ph.map(p => `<div class="ph-vignette">
+                        <img src="${Medias.src(p.media)}" alt="" data-act="voir">
+                        ${p.vue === 'plaque' ? '<span class="ph-badge">🏷️</span>' : ''}
+                        <button class="ph-supp" title="Supprimer" data-act="suppPhoto" data-id="${esc(p.id)}">×</button>
+                        ${p.note ? `<div class="ph-note">${esc(p.note)}</div>` : ''}
+                    </div>`).join('')}</div></div>`;
+            }).join('')}</div>`;
+    }).join('');
+}
+function prendrePhoto() { Plateforme.demanderFichier('photo-uploader'); }
+function choisirPhotosGalerie() { Plateforme.demanderFichier('photo-galerie'); }
+// Les plaques signalétiques se lisent mal en petit : on garde 2 400 px de côté.
+function reduirePhoto(file) {
+    return new Promise((res, rej) => {
+        const r = new FileReader();
+        r.onerror = rej;
+        r.onload = ev => {
+            const img = new Image();
+            img.onerror = rej;
+            img.onload = () => {
+                const MAX = 2400; const k = Math.min(1, MAX / Math.max(img.width, img.height));
+                const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+                c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+                res(c.toDataURL('image/jpeg', 0.85));
+            };
+            img.src = ev.target.result;
+        };
+        r.readAsDataURL(file);
+    });
+}
+async function enregistrerPhotos(files) {
+    if (!files.length) return;
+    if (!curAppt) curAppt = 'copro';
+    const note = ($('ph-note') && $('ph-note').value.trim()) || '';
+    let n = 0;
+    for (const f of files) {
+        try {
+            const media = await Medias.ajouter(await reduirePhoto(f));
+            db.photos.push({ id: 'ph_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), aid: curAppt, type: phType, n: phNum || 1, vue: phVue, note, date: new Date().toISOString(), media });
+            n++;
+        } catch (e) { console.error('Photo illisible', e); }
+    }
+    sauvegarderLocal(); renderPhotos(); updateDashboard();
+    toast(n ? `${n} photo(s) : ${typeEquip(phType).lbl} ${phNum} · ${nomCible(curAppt)} ✓` : '⚠️ Photo illisible');
+}
+function brancherPhotos() {
+    ['photo-uploader', 'photo-galerie'].forEach(id => {
+        const input = $(id); if (!input) return;
+        input.onchange = e => { const files = [...e.target.files]; e.target.value = ''; enregistrerPhotos(files); };
+    });
+}
+Object.assign(Actions, {
+    phType: d => { phType = d.id; phNum = null; phVue = 'ensemble'; renderPhotos(); },
+    phVue: d => { phVue = d.v; renderPhotos(); },
+    phNum: d => { phNum = Math.max(1, (phNum || 1) + parseInt(d.d)); phVue = 'ensemble'; renderPhotos(); },
+    suppPhoto: d => {
+        const idx = db.photos.findIndex(p => p.id === d.id); if (idx < 0) return;
+        const item = db.photos[idx]; db.photos.splice(idx, 1);
+        sauvegarderLocal(); renderPhotos(); updateDashboard();
+        toastAnnuler('Photo supprimée', () => { db.photos.splice(idx, 0, item); sauvegarderLocal(); renderPhotos(); updateDashboard(); });
+    }
+});
+
+/* ==========================================================================
+   12. EXPORT / IMPORT
    ========================================================================== */
 // Chargement à la demande des bibliothèques lourdes (XLSX ≈ 880 Ko, JSZip ≈ 100 Ko).
 const libsChargees = {};
@@ -3047,7 +3003,7 @@ async function assurerLib(globalName, src) {
 async function exportData() {
     const payload = { ...Medias.inliner(), _meta: { app: 'MyDiag-DPE', schemaVersion: 1, appVersion: APP_VERSION, exportDate: new Date().toISOString() } };
     const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
-    if (await Plateforme.enregistrerFichier(blob, `MyDiag_Backup_${db.copro.ref || 'Projet'}_${horodatage()}.json`)) toast('Backup JSON enregistré ✓');
+    if (await Plateforme.enregistrerFichier(blob, `${baseNomExport()}_Sauvegarde_${horodatage()}.json`)) toast('Sauvegarde enregistrée ✓');
 }
 function importData() { Plateforme.demanderFichier('json-uploader'); }
 async function restaurerBackup(texte) {
@@ -3055,9 +3011,9 @@ async function restaurerBackup(texte) {
     try { data = JSON.parse(texte); } catch (e) { Dialogue.alerter('Impossible de lire ce fichier : JSON illisible ou corrompu.', 'Restauration impossible'); return; }
     if (data && data._meta && data._meta.app && data._meta.app !== 'MyDiag-DPE') { Dialogue.alerter("Ce fichier provient d'une autre application (" + data._meta.app + ').', 'Restauration impossible'); return; }
     if (!data || typeof data !== 'object' || !Array.isArray(data.appts) || !Array.isArray(data.murs)) { Dialogue.alerter("Fichier invalide : ce n'est pas un backup MyDiag.", 'Restauration impossible'); return; }
-    const nomProjet = (data.copro && (data.copro.nom || data.copro.ref)) || 'Projet sans nom';
+    const nomProjet = (data.copro && (data.copro.nom || data.copro.ref)) || 'Dossier sans nom';
     const dateInfo = data._meta && data._meta.exportDate ? '\nExporté le : ' + data._meta.exportDate.substring(0, 10) : '';
-    if (!await Dialogue.confirmer({ titre: 'Restaurer ce backup ?', message: `📁 ${nomProjet} — ${data.appts.length} lot(s), ${data.murs.length} mur(s)${dateInfo}\n\n⚠️ Les données actuellement sur cet appareil seront remplacées.`, ok: 'Restaurer', danger: true })) return;
+    if (!await Dialogue.confirmer({ titre: 'Restaurer ce backup ?', message: `📁 ${nomProjet} — ${data.appts.length} lot(s), ${(data.fens || []).length} fenêtre(s), ${(data.photos || []).length} photo(s)${dateInfo}\n\n⚠️ Les données actuellement sur cet appareil seront remplacées.`, ok: 'Restaurer', danger: true })) return;
     delete data._meta;
     clearTimeout(saveTimer); saveTimer = null; saveEnAttente = false;
     await Medias.vider(); db = data; normaliserDb(); await Medias.externaliser();
@@ -3110,40 +3066,6 @@ function genererCodeFen(f) {
     return `${rep} ${typeAbr} ${f.ori || ''} ${dim} ${matAbr} ${vitAbr} ${ferAbr}`.trim().replace(/\s+/g, ' ');
 }
 
-async function exportExcel() {
-    if (!await assurerLib('XLSX', 'lib/xlsx.full.min.js')) return;
-    toast('Génération du fichier Excel...'); const wb = XLSX.utils.book_new();
-    const getAptNum = id => { if (id === 'copro') return 'Communs'; const a = db.appts.find(x => x.id === id); return a ? a.num : 'Inconnu'; };
-    const feuille = (rows, nom) => { if (rows.length) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), nom); };
-    feuille([{ "Référence": db.copro.ref || "", "Nom": db.copro.nom || "", "Adresse": db.copro.adresse || "", "Code Postal": db.copro.cp || "", "Ville": db.copro.ville || "", "Année constr.": db.copro.annee || "", "Bâtiments": db.copro.batiments || "", "Étages": db.copro.etages || "", "Surface Communs (m²)": db.copro.surfcommuns || "", "VMC Type": db.vmc.type || "", "VMC Période": db.vmc.periode || "", "Chauff Col. Energie": db.chaufCol.energie || "", "Chauff Col. Générateur": db.chaufCol.gen || "", "Chauff Col. Emetteur": db.chaufCol.emetteur || "", "Chauff Col. Année": db.chaufCol.annee || "", "Chauff Col. Puissance": db.chaufCol.puissance || "", "ECS Col. Energie": db.ecsCol.energie || "", "ECS Col. Type": db.ecsCol.type || "", "ECS Col. Année": db.ecsCol.annee || "", "ECS Col. Volume": db.ecsCol.vol || "" }], 'Copro');
-    feuille(db.appts.map(a => ({ "Lot": a.num, "Bâtiment": a.bat || "", "Type": a.type === 2 ? "Duplex" : a.type === 3 ? "Triplex" : "Plain-pied", "Étage": a.etage || "", "Niveau ADN": a.niveau || "", "Surface (m²)": a.surf || "", "HSP (m)": a.hsp || "" })), 'Appartements');
-    feuille(db.murs.map(m => ({ "Lot": getAptNum(m.aid), "Niveau (Duplex)": m.nivInt || 0, "Orientation": m.ori || "Auto", "Donne sur": m.donne || "", "Matériau": m.mat || "", "Longueur (m)": m.l || "", "Hauteur (m)": m.h || "", "Épaisseur (cm)": m.ep || "", "Doublage": m.doub || "ABSENT", "Isolant": m.iso || "", "Ép. Isolant (cm)": m.isoEp || "" })), 'Murs');
-    feuille(db.fens.map(f => ({ "Lot": getAptNum(f.aid), "Niveau": f.nivInt || 0, "Code ANALYSIMMO": genererCodeFen(f), "Repère": f.nom || "", "Orientation": f.ori || "", "Type": f.type || "", "Matériau": f.mat || "", "Vitrage": f.vit || "", "Ép. Lame (mm)": f.ep || "", "Fermeture": f.fer || "", "Largeur (cm)": f.l || "", "Hauteur (cm)": f.h || "", "Diamètre (cm)": f.diam || "", "Surface Unitaire (m²)": f.surf || "", "Quantité": f.nb || 1, "Motifs": f.motifs || 1,
-        "Pièce": pieceDe(f) ? (pieceDe(f).nom || "") : "",
-        "Mur associé": murDe(f) ? libelleMur(murDe(f)) : "",
-        "Repérée sur plan": [f.posPlan ? 'plan des pièces' : '', f.posCal ? 'plan décalqué' : ''].filter(Boolean).join(' + ') || "" })), 'Fenêtres');
-    feuille(db.portes.map(p => ({ "Lot": getAptNum(p.aid), "Niveau": p.nivInt || 0, "Type": p.type || "", "Matériau": p.mat || "", "Donne sur": p.donne || "", "Isolation": p.iso || "", "Sas": p.sas || "", "Largeur (m)": p.l || "", "Hauteur (m)": p.h || "",
-        "Pièce": pieceDe(p) ? (pieceDe(p).nom || "") : "",
-        "Mur associé": murDe(p) ? libelleMur(murDe(p)) : "",
-        "Repérée sur plan": [p.posPlan ? 'plan des pièces' : '', p.posCal ? 'plan décalqué' : ''].filter(Boolean).join(' + ') || "" })), 'Portes');
-    feuille(db.plfs.map(p => ({ "Lot": getAptNum(p.aid), "Niveau": p.nivInt || 0, "Type ADN": p.type || "", "Donne sur": p.donne || "", "Longueur (m)": p.l || "", "Largeur (m)": p.larg || "", "Surface (m²)": p.s || "", "Isolant": p.iso || "", "Ép. Isolant (cm)": p.isoEp || "" })), 'Plafonds');
-    feuille(db.plas.map(p => ({ "Lot": getAptNum(p.aid), "Niveau": p.nivInt || 0, "Type ADN": p.type || "", "Donne sur": p.donne || "", "Longueur (m)": p.l || "", "Largeur (m)": p.larg || "", "Surface (m²)": p.s || "", "Isolant": p.iso || "", "Ép. Isolant (cm)": p.isoEp || "" })), 'Planchers');
-    const cotes = [];
-    Object.entries(db.calques).forEach(([cle, etat]) => {
-        const [aid, niv] = cle.split('_');
-        (etat.mesures || []).forEach(m => cotes.push({ "Lot": getAptNum(aid), "Niveau": niv, "Cote": m.nom || "", "Longueur (m)": (+m.m).toFixed(2), "Échelle du plan": etat.ref ? `${etat.ref.metres} m relevés${etat.ref.libelle ? ' sur ' + etat.ref.libelle : ''}` : "" }));
-    });
-    feuille(cotes, 'Cotes relevées');
-    feuille(db.pieces.map(p => ({ "Lot": getAptNum(p.aid), "Niveau": p.nivInt || 0, "Pièce": p.nom || "", "Longueur (m)": p.l || "", "Largeur (m)": p.larg || "", "Surface (m²)": (surfacePiece(p)).toFixed(2),
-        "Fenêtres": db.fens.filter(f => String(f.pieceId) === String(p.id)).length,
-        "Surface vitrée (m²)": surfaceVitreePiece(p.id).toFixed(2),
-        "Portes": db.portes.filter(x => String(x.pieceId) === String(p.id)).length })), 'Pièces');
-    feuille(db.chaufs.map(c => ({ "Lot": getAptNum(c.aptId), "Énergie": c.energie || "", "Générateur": c.gen || "", "Émetteur": c.emetteur || "", "Année": c.annee || "", "Puissance (kW)": c.puissance || "" })), 'Chauffages');
-    feuille(db.ecss.map(e => ({ "Lot": getAptNum(e.aptId), "Énergie": e.energie || "", "Type/Générateur": e.type || "", "Année": e.annee || "", "Volume (L)": e.vol || "" })), 'ECS');
-    const buf = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
-    const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-    if (await Plateforme.enregistrerFichier(blob, `Export_MyDiag_${db.copro.ref || 'Projet'}_${horodatage()}.xlsx`)) toast('Fichier Excel enregistré ✓');
-}
 /* --- Export PDF du dossier de plans ---
    Les plans sont redessinés au moment de l'export, à partir des données du jour :
    le PDF reflète donc toujours les cotes et les gommettes en cours, et non une
@@ -3158,10 +3080,10 @@ function canvasHorsEcran(largeur, hauteur) {
 }
 // Exécute une fonction dans le contexte d'un autre lot ou niveau, puis remet tout en place.
 async function avecContexte(aid, niv, fn) {
-    const sAppt = curAppt, sNiv = curNivInt, sCal = cal, sGom = gomSel, sPiece = pieceSel, sMode = modePlan;
+    const sAppt = curAppt, sNiv = curNivInt, sCal = cal, sGom = gomSel, sPiece = pieceSel, sMode = modePlan, sSup = calSupport;
     curAppt = aid; curNivInt = niv; gomSel = null; pieceSel = null; modePlan = 'pieces';
     try { return await fn(); }
-    finally { curAppt = sAppt; curNivInt = sNiv; cal = sCal; gomSel = sGom; pieceSel = sPiece; modePlan = sMode; }
+    finally { curAppt = sAppt; curNivInt = sNiv; cal = sCal; gomSel = sGom; pieceSel = sPiece; modePlan = sMode; calSupport = sSup; }
 }
 async function imagePlanPieces(aid, niv, L, H) {
     return avecContexte(aid, niv, () => {
@@ -3171,19 +3093,27 @@ async function imagePlanPieces(aid, niv, L, H) {
         finally { c.remove(); }
     });
 }
-async function imageCalque(aid, niv, L, H) {
-    const etat = db.calques[`${aid}_${niv}`];
+async function imageCalque(aid, niv, L, H, genre = 'calque') {
+    const etat = (genre === 'croquis' ? db.croquis : db.calques)[`${aid}_${niv}`];
     if (!etat || !etat.media) return null;
     const src = Medias.src(etat.media); if (!src) return null;
     let img;
     try { img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; }); }
     catch (e) { return null; }
     return avecContexte(aid, niv, () => {
-        const zoom = Math.min(L / img.width, H / img.height);
+        calSupport = genre;
+        // Le croquis se cadre sur son contour, pas sur toute la grille de 30 m.
+        let cadre = { x: 0, y: 0, w: img.width, h: img.height };
+        if (genre === 'croquis' && etat.pts && etat.pts.length) {
+            const pts = [...etat.pts, ...(etat.mesures || []).flatMap(m => [m.a, m.b])];
+            const xs = pts.map(p => p.x), ys = pts.map(p => p.y), marge = 1.5 / ECH_CROQUIS;
+            cadre = { x: Math.min(...xs) - marge, y: Math.min(...ys) - marge, w: Math.max(...xs) - Math.min(...xs) + 2 * marge, h: Math.max(...ys) - Math.min(...ys) + 2 * marge };
+        }
+        const zoom = Math.min(L / cadre.w, H / cadre.h);
         cal = { media: etat.media, img, echelle: etat.echelle || 0, pts: (etat.pts || []).map(p => ({ ...p })),
                 mesures: (etat.mesures || []).map(m => ({ ...m })), calib: [], ref: etat.ref || null,
                 gabarit: etat.gabarit ? migrerGabarit({ ...etat.gabarit }) : null,
-                mode: 'apercu', zoom, ox: (L - img.width * zoom) / 2, oy: (H - img.height * zoom) / 2,
+                mode: 'apercu', zoom, ox: (L - cadre.w * zoom) / 2 - cadre.x * zoom, oy: (H - cadre.h * zoom) / 2 - cadre.y * zoom,
                 pdfDoc: null, page: 1, nbPages: 1 };
         const c = canvasHorsEcran(L, H);
         try { dessinerCalque(c); return c.toDataURL('image/png'); }
@@ -3191,7 +3121,7 @@ async function imageCalque(aid, niv, L, H) {
     });
 }
 // Ouvrants repérés et cotes d'un lot et d'un niveau, pour la légende de la page.
-function legendePlan(aid, niv) {
+function legendePlan(aid, niv, genre = 'calque') {
     const dansCible = o => o.aid === aid && (o.nivInt || 0) === niv;
     const lignes = [];
     db.fens.filter(dansCible).forEach(f => {
@@ -3206,7 +3136,7 @@ function legendePlan(aid, niv) {
                       piece: pc ? (pc.nom || 'Pièce') : '—',
                       mur: m ? `${m.ori || ''} ${m.l || ''}×${m.h || ''} m` : '—', repere: !!(p.posPlan || p.posCal) });
     });
-    const etat = db.calques[`${aid}_${niv}`];
+    const etat = (genre === 'croquis' ? db.croquis : genre === 'calque' ? db.calques : {})[`${aid}_${niv}`];
     const cotes = (etat && etat.mesures ? etat.mesures : []).map(m => ({ nom: m.nom, m: +m.m }));
     const pieces = db.pieces.filter(dansCible).map(p => ({
         nom: p.nom || 'Pièce', surf: surfacePiece(p), vitree: surfaceVitreePiece(p.id),
@@ -3215,59 +3145,147 @@ function legendePlan(aid, niv) {
     return { lignes, cotes, pieces, echelle: etat ? etat.echelle : 0, ref: etat ? etat.ref : null };
 }
 
-async function exportPdfPlans() {
-    if (!await assurerLib('jspdf', 'lib/jspdf.umd.min.js')) return;
-    const { jsPDF } = window.jspdf;
-    toast('Génération du dossier de plans…', { duree: 2500 });
+/* --- Exports : Excel pour les tableaux, PDF pour les plans, ZIP pour les photos ---
+   Chaque constructeur rend un fichier (ou rien) pour un périmètre : tous les lots
+   (aid vide), « Général » ('copro') ou un lot. La livraison regroupe plusieurs
+   fichiers dans un seul ZIP : un téléphone n'accepte qu'un téléchargement à la fois. */
+// Noms de fichiers en ASCII : accents et signes typographiques sont mal relus
+// dans les ZIP sous Windows et par certaines messageries.
+const nomFichierSur = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9.-]+/g, '_').replace(/_+/g, '_').replace(/^[-_.]+|[-_.]+$/g, '').slice(0, 60);
+const baseNomExport = () => nomFichierSur(nomDossier()) || 'Dossier';
+const dansPerimetre = (aid, filtre) => !filtre || aid === filtre;
+function ciblesPerimetre(filtre) {
+    const toutes = [{ id: 'copro', nom: LIBELLE_GENERAL, niv: 1, type: 1 }, ...db.appts.map(a => ({ id: a.id, nom: a.num, niv: a.type > 1 ? a.type : 1, type: a.type || 1 }))];
+    return toutes.filter(c => dansPerimetre(c.id, filtre));
+}
+const surfaceParoi = (cat, x) => cat === 'murs' ? (parseFloat(x.l) || 0) * (parseFloat(x.h) || 0) : (x.s ? parseFloat(x.s) || 0 : (parseFloat(x.l) || 0) * (parseFloat(x.larg) || 0));
+const r2 = v => Math.round(v * 100) / 100;
 
-    const supports = [];
-    const ajouterSupports = (aid, libelle, niveaux) => {
-        for (let n = 0; n < niveaux; n++) {
-            const nivLbl = niveaux > 1 ? ` · ${n === 0 ? 'niveau bas' : (n === 1 && niveaux === 3) ? 'niveau intermédiaire' : 'niveau haut'}` : '';
-            if (db.pieces.some(p => p.aid === aid && (p.nivInt || 0) === n)) supports.push({ aid, niv: n, titre: `${libelle}${nivLbl}`, type: 'Plan des pièces relevées' });
-            if (db.calques[`${aid}_${n}`]) supports.push({ aid, niv: n, titre: `${libelle}${nivLbl}`, type: 'Plan décalqué' });
-        }
+async function construireExcel({ filtre = '', fens = true, surfs = true } = {}) {
+    if (!await assurerLib('XLSX', 'lib/xlsx.full.min.js')) return null;
+    const wb = XLSX.utils.book_new();
+    const feuille = (rows, nom, largeurs) => {
+        if (!rows.length) return;
+        const ws = XLSX.utils.json_to_sheet(rows);
+        ws['!cols'] = (largeurs || Object.keys(rows[0]).map(k => Math.max(10, k.length + 2))).map(w => ({ wch: w }));
+        XLSX.utils.book_append_sheet(wb, ws, nom);
     };
-    ajouterSupports('copro', 'Parties communes', 1);
-    db.appts.forEach(a => ajouterSupports(a.id, `Lot ${a.num}`, a.type > 1 ? a.type : 1));
+    const dansF = o => dansPerimetre(o.aid, filtre);
+    const niveau = o => { const a = db.appts.find(x => x.id === o.aid); return a && a.type > 1 ? libelleNiv(a.type, o.nivInt || 0) : ''; };
+    const cibles = ciblesPerimetre(filtre);
 
-    if (!supports.length) { toast('Aucun plan à exporter : saisissez des pièces ou chargez un plan'); return; }
+    feuille([
+        { 'Rubrique': 'Copropriété', 'Valeur': db.copro.nom || '' },
+        { 'Rubrique': 'Référence', 'Valeur': db.copro.ref || '' },
+        { 'Rubrique': 'Adresse', 'Valeur': db.copro.adresse || '' },
+        { 'Rubrique': 'Périmètre', 'Valeur': filtre ? nomCible(filtre) : 'Tout le dossier' },
+        { 'Rubrique': 'Exporté le', 'Valeur': new Date().toLocaleString('fr-FR') },
+        { 'Rubrique': 'Application', 'Valeur': 'MyDiag v' + APP_VERSION }
+    ], 'Dossier', [16, 40]);
 
+    // Synthèse : une ligne par lot ayant au moins une donnée
+    const synthese = cibles.map(c => {
+        const f = db.fens.filter(x => x.aid === c.id);
+        const ligne = { 'Lot': c.nom };
+        if (surfs) {
+            ligne['Surface habitable (m²)'] = r2(Array.from({ length: c.niv }, (_, n) => surfaceNiveauRetenue(c.id, n)).reduce((a, b) => a + b, 0));
+            ligne['Pièces'] = db.pieces.filter(p => p.aid === c.id).length;
+        }
+        if (fens) {
+            ligne['Fenêtres (qté)'] = f.reduce((s, x) => s + (parseFloat(x.nb) || 1), 0);
+            ligne['Surface vitrée (m²)'] = r2(f.reduce((s, x) => s + surfaceFen(x), 0));
+        }
+        if (surfs) ['murs', 'plfs', 'plas'].forEach(cat => {
+            ligne[{ murs: 'Murs (m²)', plfs: 'Plafonds (m²)', plas: 'Planchers (m²)' }[cat]] = r2(db[cat].filter(x => x.aid === c.id).reduce((s, x) => s + surfaceParoi(cat, x), 0));
+        });
+        ligne['Photos'] = db.photos.filter(p => p.aid === c.id).length;
+        return ligne;
+    }).filter(l => Object.entries(l).some(([k, v]) => k !== 'Lot' && v));
+    if (synthese.length > 1) {
+        const tot = { 'Lot': 'TOTAL' };
+        Object.keys(synthese[0]).filter(k => k !== 'Lot').forEach(k => { tot[k] = r2(synthese.reduce((s, l) => s + (l[k] || 0), 0)); });
+        synthese.push(tot);
+    }
+    feuille(synthese, 'Synthèse');
+
+    if (fens) {
+        feuille(db.fens.filter(dansF).map(f => ({
+            'Lot': nomCible(f.aid), 'Niveau': niveau(f), 'Repère': f.nom || '', 'Code abrégé': genererCodeFen(f),
+            'Orientation': f.ori || '', 'Type': f.type || '', 'Matériau': f.mat || '', 'Vitrage': f.vit || '', 'Lame (mm)': f.ep || '', 'Fermeture': f.fer || '',
+            'Largeur (cm)': f.l || '', 'Hauteur (cm)': f.h || '', 'Diamètre (cm)': f.diam || '', 'Quantité': parseFloat(f.nb) || 1, 'Motifs': parseFloat(f.motifs) || 1,
+            'Surface unitaire (m²)': r2(surfaceFen(f) / (parseFloat(f.nb) || 1)), 'Surface totale (m²)': r2(surfaceFen(f)),
+            'Pièce': pieceDe(f) ? (pieceDe(f).nom || '') : '', 'Mur': murDe(f) ? libelleMur(murDe(f)) : ''
+        })), 'Fenêtres');
+    }
+    if (surfs) {
+        const hab = [];
+        cibles.forEach(c => {
+            for (let n = 0; n < c.niv; n++) {
+                const sources = sourcesSurface(c.id, n); const ret = surfaceNiveauRetenue(c.id, n);
+                if (!ret && !sources.length) continue;
+                const src = id => { const s = sources.find(x => x.id === id); return s ? r2(s.v) : ''; };
+                hab.push({ 'Lot': c.nom, 'Niveau': c.niv > 1 ? libelleNiv(c.type, n) : '', 'Surface retenue (m²)': r2(ret), 'Pièces mesurées (m²)': src('pieces'), 'Contour du calque (m²)': src('calque'), 'Contour du croquis (m²)': src('croquis') });
+            }
+        });
+        feuille(hab, 'Surfaces habitables');
+        feuille(db.pieces.filter(dansF).map(p => ({ 'Lot': nomCible(p.aid), 'Niveau': niveau(p), 'Pièce': p.nom || '', 'Longueur (m)': parseFloat(p.l) || '', 'Largeur (m)': parseFloat(p.larg) || '', 'Surface (m²)': r2(surfacePiece(p)) })), 'Pièces');
+        feuille(db.murs.filter(dansF).map(m => ({ 'Lot': nomCible(m.aid), 'Niveau': niveau(m), 'Orientation': m.ori || '', 'Donne sur': m.donne || '', 'Matériau': m.mat || '', 'Longueur (m)': parseFloat(m.l) || '', 'Hauteur (m)': parseFloat(m.h) || '', 'Surface (m²)': r2(surfaceParoi('murs', m)), 'Épaisseur (cm)': m.ep || '', 'Isolation': m.iso && m.iso !== 'Non' ? `${m.iso}${m.isoEp ? ' ' + m.isoEp + ' cm' : ''}` : '' })), 'Murs');
+        feuille(db.plfs.filter(dansF).map(p => ({ 'Lot': nomCible(p.aid), 'Niveau': niveau(p), 'Type': p.type || '', 'Donne sur': p.donne || '', 'Longueur (m)': parseFloat(p.l) || '', 'Largeur (m)': parseFloat(p.larg) || '', 'Surface (m²)': r2(surfaceParoi('plfs', p)), 'Isolation': p.iso && p.iso !== 'Non' ? `${p.iso}${p.isoEp ? ' ' + p.isoEp + ' cm' : ''}` : '' })), 'Plafonds');
+        feuille(db.plas.filter(dansF).map(p => ({ 'Lot': nomCible(p.aid), 'Niveau': niveau(p), 'Type': p.type || '', 'Donne sur': p.donne || '', 'Longueur (m)': parseFloat(p.l) || '', 'Largeur (m)': parseFloat(p.larg) || '', 'Surface (m²)': r2(surfaceParoi('plas', p)), 'Isolation': p.iso && p.iso !== 'Non' ? `${p.iso}${p.isoEp ? ' ' + p.isoEp + ' cm' : ''}` : '' })), 'Planchers');
+        const cotes = [];
+        [['calques', 'Calque'], ['croquis', 'Croquis']].forEach(([cle, lib]) => Object.entries(db[cle]).forEach(([k, etat]) => {
+            const [aid, niv] = k.split('_'); if (!dansPerimetre(aid, filtre)) return;
+            (etat.mesures || []).forEach(m => cotes.push({ 'Lot': nomCible(aid), 'Niveau': niv, 'Plan': lib, 'Cote': m.nom || '', 'Longueur (m)': r2(+m.m) }));
+        }));
+        feuille(cotes, 'Cotes relevées');
+    }
+    if (!wb.SheetNames.length) return null;
+    const buf = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+    return new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+}
+
+async function construirePdfPlans({ filtre = '' } = {}) {
+    const supports = [];
+    ciblesPerimetre(filtre).forEach(c => {
+        const libelle = c.id === 'copro' ? LIBELLE_GENERAL : c.nom;
+        for (let n = 0; n < c.niv; n++) {
+            const nivLbl = c.niv > 1 ? ` · ${libelleNiv(c.type, n).toLowerCase()}` : '';
+            if (db.pieces.some(p => p.aid === c.id && (p.nivInt || 0) === n)) supports.push({ aid: c.id, niv: n, titre: libelle + nivLbl, type: 'Plan par pièces assemblées', genre: 'pieces' });
+            if (db.calques[`${c.id}_${n}`]) supports.push({ aid: c.id, niv: n, titre: libelle + nivLbl, type: 'Plan décalqué', genre: 'calque' });
+            if (db.croquis[`${c.id}_${n}`]) supports.push({ aid: c.id, niv: n, titre: libelle + nivLbl, type: 'Croquis libre', genre: 'croquis' });
+        }
+    });
+    if (!supports.length) return null;
+    if (!await assurerLib('jspdf', 'lib/jspdf.umd.min.js')) return null;
+    const { jsPDF } = window.jspdf;
     const pdf = new jsPDF({ unit: 'mm', format: 'a4', compress: true });
     const LARGEUR = 210, MARGE = 14, UTILE = LARGEUR - MARGE * 2;
     const gris = () => pdf.setTextColor(100, 116, 139);
     const noir = () => pdf.setTextColor(15, 23, 42);
 
-    // Couverture
     pdf.setFont('helvetica', 'bold'); pdf.setFontSize(22); noir();
     pdf.text('Dossier de plans', MARGE, 40);
     pdf.setFontSize(13); gris();
-    pdf.text(db.copro.nom || 'Copropriété non nommée', MARGE, 50);
+    pdf.text(db.copro.nom || (filtre ? nomCible(filtre) : 'Relevé terrain'), MARGE, 50);
     pdf.setFont('helvetica', 'normal'); pdf.setFontSize(11);
-    const adresse = [db.copro.adresse, [db.copro.cp, db.copro.ville].filter(Boolean).join(' ')].filter(Boolean).join(', ');
     let y = 60;
     const ligneInfo = (etiquette, valeur) => { if (!valeur) return; gris(); pdf.text(etiquette, MARGE, y); noir(); pdf.text(String(valeur), MARGE + 45, y); y += 7; };
     ligneInfo('Référence', db.copro.ref);
-    ligneInfo('Adresse', adresse);
-    ligneInfo('Année de construction', db.copro.annee);
-    ligneInfo('Lots relevés', db.appts.length);
-    ligneInfo('Surface relevée', db.appts.reduce((s, a) => s + (parseFloat(a.surf) || 0), 0).toFixed(1) + ' m²');
-    ligneInfo('Plans du dossier', supports.length);
+    // cp et ville : champs séparés des dossiers v9, encore relus
+    ligneInfo('Adresse', [db.copro.adresse, [db.copro.cp, db.copro.ville].filter(Boolean).join(' ')].filter(Boolean).join(', '));
+    ligneInfo('Périmètre', filtre ? nomCible(filtre) : (db.appts.length ? `${db.appts.length} lot(s)` : ''));
+    ligneInfo('Plans', supports.length);
     ligneInfo('Édité le', new Date().toLocaleDateString('fr-FR'));
     gris(); pdf.setFontSize(9);
-    pdf.text('Plans redessinés à la date d’édition : cotes et gommettes reflètent le relevé en cours.', MARGE, 285);
+    pdf.text('Plans redessinés à la date d’édition : cotes et repères reflètent le relevé en cours.', MARGE, 285);
 
     for (const sup of supports) {
         pdf.addPage();
-        const estCalque = sup.type === 'Plan décalqué';
-        // 1240 px de large : net à l'impression sans alourdir le fichier
-        const img = estCalque ? await imageCalque(sup.aid, sup.niv, 1240, 900) : await imagePlanPieces(sup.aid, sup.niv, 1240, 900);
-
+        const img = sup.genre === 'pieces' ? await imagePlanPieces(sup.aid, sup.niv, 1240, 900) : await imageCalque(sup.aid, sup.niv, 1240, 900, sup.genre);
         pdf.setFont('helvetica', 'bold'); pdf.setFontSize(15); noir();
         pdf.text(sup.titre, MARGE, 20);
         pdf.setFont('helvetica', 'normal'); pdf.setFontSize(10); gris();
         pdf.text(sup.type, MARGE, 26);
-
         let yy = 32;
         if (img) {
             const hImg = UTILE * 900 / 1240;
@@ -3276,18 +3294,25 @@ async function exportPdfPlans() {
             yy += hImg + 8;
         } else { gris(); pdf.text('Plan indisponible.', MARGE, yy); yy += 8; }
 
-        const leg = legendePlan(sup.aid, sup.niv);
-        if (leg.echelle) {
+        const leg = legendePlan(sup.aid, sup.niv, sup.genre);
+        if (sup.genre !== 'pieces') {
+            const s = surfaceContour(sup.genre === 'croquis' ? db.croquis[`${sup.aid}_${sup.niv}`] : db.calques[`${sup.aid}_${sup.niv}`]);
+            if (s) { noir(); pdf.setFontSize(10); pdf.text(`Surface du contour : ${s.toFixed(2)} m²`, MARGE, yy); yy += 6; }
+        }
+        if (leg.echelle && sup.genre === 'calque') {
             gris(); pdf.setFontSize(9);
             const orig = leg.ref ? (leg.ref.piece ? `calée sur ${leg.ref.libelle}` : `d’après ${leg.ref.metres} m relevés${leg.ref.libelle ? ' sur ' + leg.ref.libelle : ''}`) : 'calibrage enregistré';
             pdf.text(`Échelle : ${orig}`, MARGE, yy); yy += 6;
         }
-        if (leg.lignes.length) {
+        if (sup.genre === 'croquis') { gris(); pdf.setFontSize(9); pdf.text('Croquis sur grille : 1 carreau = 1 m.', MARGE, yy); yy += 6; }
+        // Les ouvrants sont repérés sur les pièces et le calque ; le croquis n'en porte pas.
+        // Les portes ne se saisissent plus, mais celles des dossiers v9 restent listées.
+        if (leg.lignes.length && sup.genre !== 'croquis') {
             pdf.setFont('helvetica', 'bold'); pdf.setFontSize(10); noir();
-            pdf.text('Ouvrants', MARGE, yy); yy += 5;
+            pdf.text(leg.lignes.some(l => l.genre === 'Porte') ? 'Ouvrants' : 'Fenêtres', MARGE, yy); yy += 5;
             pdf.setFontSize(8); gris();
             pdf.text('Repère', MARGE, yy); pdf.text('Type', MARGE + 16, yy); pdf.text('Dimensions', MARGE + 36, yy);
-            pdf.text('Mur percé', MARGE + 84, yy); pdf.text('Pièce', MARGE + 132, yy); pdf.text('Repéré', MARGE + 162, yy); yy += 4;
+            pdf.text('Mur', MARGE + 84, yy); pdf.text('Pièce', MARGE + 132, yy); pdf.text('Repéré', MARGE + 162, yy); yy += 4;
             pdf.setDrawColor(226, 232, 240); pdf.line(MARGE, yy - 2, LARGEUR - MARGE, yy - 2);
             pdf.setFont('helvetica', 'normal'); noir();
             leg.lignes.forEach(l => {
@@ -3302,7 +3327,7 @@ async function exportPdfPlans() {
             });
             yy += 4;
         }
-        if (leg.pieces.length && !estCalque) {
+        if (leg.pieces.length && sup.genre === 'pieces') {
             if (yy > 260) { pdf.addPage(); yy = 20; }
             pdf.setFont('helvetica', 'bold'); pdf.setFontSize(10); noir();
             pdf.text('Pièces relevées', MARGE, yy); yy += 5;
@@ -3333,46 +3358,113 @@ async function exportPdfPlans() {
             });
         }
     }
-
-    // Pagination
     const total = pdf.getNumberOfPages();
     for (let i = 1; i <= total; i++) {
         pdf.setPage(i); pdf.setFontSize(8); gris();
-        pdf.text(`${db.copro.ref || 'MyDiag'} — page ${i} / ${total}`, LARGEUR - MARGE, 290, { align: 'right' });
+        pdf.text(`${db.copro.ref || db.copro.nom || 'MyDiag'} — page ${i} / ${total}`, LARGEUR - MARGE, 290, { align: 'right' });
     }
-
-    const blob = pdf.output('blob');
-    if (await Plateforme.enregistrerFichier(blob, `Plans_MyDiag_${db.copro.ref || 'Projet'}_${horodatage()}.pdf`)) toast('Dossier de plans PDF enregistré ✓');
+    return pdf.output('blob');
 }
 
-async function exportZip() {
-    if (!await assurerLib('JSZip', 'lib/jszip.min.js')) return;
-    toast('Préparation du ZIP en cours...'); const zip = new JSZip(); let hasPhotos = false;
-    const extIm = d => d.includes('application/pdf') ? '.pdf' : d.includes('image/jpeg') ? '.jpg' : '.png';
-    const ajouter = (dossier, nom, ref) => { const d = Medias.get(ref); if (d && d.includes('base64,')) { dossier.file(nom + extIm(d), d.split(',')[1], { base64: true }); hasPhotos = true; } };
-    const docFolder = zip.folder('Documents_Copro'); db.docs.forEach((d, i) => { const data = Medias.get(d.data); if (data && data.includes('base64,')) { docFolder.file(d.name || `doc_${i}${extIm(data)}`, data.split(',')[1], { base64: true }); hasPhotos = true; } });
-    const coproFolder = zip.folder('Systemes_Collectifs'); ajouter(coproFolder, 'Plaque_Chauffage_Collectif', db.chaufCol.photo); ajouter(coproFolder, 'Plaque_ECS_Collective', db.ecsCol.photo);
-    const indFolder = zip.folder('Systemes_Individuels'); const num = id => { const a = db.appts.find(x => x.id === id); return a ? a.num : 'Inconnu'; };
-    db.chaufs.forEach((c, i) => ajouter(indFolder, `Chauffage_${num(c.aptId)}_${i + 1}`, c.photo)); db.ecss.forEach((e, i) => ajouter(indFolder, `ECS_${num(e.aptId)}_${i + 1}`, e.photo));
-    if (!hasPhotos) { toast('Aucune photo à exporter.'); return; }
-    const content = await zip.generateAsync({ type: 'blob' });
-    if (await Plateforme.enregistrerFichier(content, `Photos_MyDiag_${horodatage()}.zip`)) toast('ZIP enregistré ✓');
+// Consignes jointes au ZIP des photos, à donner telles quelles à une IA au bureau.
+function consignesIA(filtre) {
+    const dossier = [db.copro.nom, db.copro.ref ? 'réf. ' + db.copro.ref : ''].filter(Boolean).join(' — ') || 'dossier sans nom';
+    return `ANALYSE DES ÉQUIPEMENTS PHOTOGRAPHIÉS
+Dossier : ${dossier}${filtre ? '\nPérimètre : ' + nomCible(filtre) : ''}
+Exporté le ${new Date().toLocaleString('fr-FR')} depuis MyDiag v${APP_VERSION}
+
+Organisation du dossier
+- Un dossier par lot, puis un dossier par appareil (ex. « Chaudiere_1 »).
+- Dans chaque appareil : les vues d'ensemble et, si prises, les plaques signalétiques.
+- Le fichier index.csv liste chaque photo avec son lot, son appareil, sa vue et la note du technicien.
+
+Ce qui est demandé
+Pour chaque appareil, à partir de ses photos uniquement, indiquer :
+- le type d'appareil et l'énergie ;
+- la marque et le modèle ;
+- l'année ou la période de fabrication ;
+- la puissance nominale (kW) ;
+- la production d'eau chaude sanitaire et, pour un ballon, son volume ;
+- la technologie (condensation, basse température, standard, thermodynamique…).
+
+Pour chaque information, préciser son niveau de certitude :
+- CERTAIN : lu sur la plaque ou sur l'appareil ;
+- PROBABLE : déduit d'indices (design, gamme, logo, code de série) — dire lesquels ;
+- INDÉTERMINÉ : pas assez d'éléments. Ne rien inventer.
+
+Rendre un tableau : Lot | Appareil | Type | Énergie | Marque | Modèle | Année | Puissance (kW) | ECS | Technologie | Certitude | Remarques.
+`;
 }
-function envoyerMailExport() {
-    const ref = db.copro.ref || 'Sans_Ref'; const nom = db.copro.nom || 'Copropriété non renseignée';
-    const subject = encodeURIComponent(`Dossier DPE - Réf: ${ref} - ${nom}`);
-    const body = encodeURIComponent(`Bonjour,\n\nVeuillez trouver ci-joint les exports (Excel, Photos ZIP et Backup JSON) pour le dossier DPE référence ${ref}.\n\n⚠️ PENSEZ À JOINDRE LES 3 FICHIERS TÉLÉCHARGÉS AVANT D'ENVOYER CE MAIL.\n\nCordialement.`);
-    window.location.href = `mailto:?subject=${subject}&body=${body}`; toast('Ouverture de la messagerie...');
+function ajouterPhotosAuZip(zip, filtre, racine = '') {
+    const photos = db.photos.filter(p => dansPerimetre(p.aid, filtre));
+    if (!photos.length) return 0;
+    const lignes = [['Lot', 'Appareil', 'Vue', 'Fichier', 'Note', 'Date'].join(';')];
+    const compteurs = {};
+    photos.forEach(p => {
+        const data = Medias.get(p.media); if (!data || !data.includes('base64,')) return;
+        const t = typeEquip(p.type);
+        const lot = nomFichierSur(nomCible(p.aid)) || 'Lot';
+        const appareil = nomFichierSur(`${t.lbl}_${p.n || 1}`);
+        const cle = `${lot}/${appareil}/${p.vue}`; compteurs[cle] = (compteurs[cle] || 0) + 1;
+        const fichier = `${lot}/${appareil}/${p.vue === 'plaque' ? 'plaque' : 'vue'}_${compteurs[cle]}.jpg`;
+        zip.file(racine + fichier, data.split(',')[1], { base64: true });
+        const champ = v => `"${String(v || '').replace(/"/g, '""')}"`;
+        lignes.push([nomCible(p.aid), `${t.lbl} ${p.n || 1}`, VUES_PHOTO[p.vue] || p.vue, fichier, p.note, (p.date || '').slice(0, 16).replace('T', ' ')].map(champ).join(';'));
+    });
+    zip.file(racine + 'index.csv', '﻿' + lignes.join('\r\n'));
+    zip.file(racine + 'CONSIGNES_IA.txt', consignesIA(filtre));
+    return photos.length;
 }
-function envoyerMailRDV() {
-    const ref = db.copro.ref || 'Sans_Ref'; const nom = db.copro.nom || '';
-    const subject = encodeURIComponent(`Demande de RDV supplémentaires - Réf: ${ref}`);
-    const body = encodeURIComponent(`Bonjour,\n\nLors de ma visite sur le dossier "${nom}" (Réf: ${ref}), je n'ai pas pu accéder à tous les échantillons nécessaires pour la représentativité du DPE.\n\nPourriez-vous s'il vous plaît planifier des rendez-vous supplémentaires avec les occupants manquants ?\n\nMerci d'avance pour votre retour.\n\nCordialement.`);
-    window.location.href = `mailto:c.louis@eti360.fr?subject=${subject}&body=${body}`; toast('Ouverture de la messagerie...');
+// Un fichier : téléchargé tel quel. Plusieurs : réunis dans un ZIP.
+async function livrer(fichiers, nomZip) {
+    fichiers = fichiers.filter(f => f && f.blob);
+    if (!fichiers.length) return false;
+    if (fichiers.length === 1 && !fichiers[0].dossier) return Plateforme.enregistrerFichier(fichiers[0].blob, fichiers[0].nom);
+    if (!await assurerLib('JSZip', 'lib/jszip.min.js')) return false;
+    const zip = new JSZip();
+    for (const f of fichiers) { if (f.dossier) f.remplir(zip); else zip.file(f.nom, f.blob); }
+    return Plateforme.enregistrerFichier(await zip.generateAsync({ type: 'blob' }), nomZip);
+}
+async function exporter({ filtre = '', fens = true, surfs = true, plans = true, photos = true, total = false }) {
+    const base = baseNomExport() + (filtre ? '_' + (nomFichierSur(nomCible(filtre)) || 'Lot') : '');
+    const date = horodatage();
+    const fichiers = [];
+    toast('Préparation de l’export…', { duree: 2500 });
+    try {
+        if (fens || surfs) { const b = await construireExcel({ filtre, fens, surfs }); if (b) fichiers.push({ blob: b, nom: `${base}_Tableaux_${date}.xlsx` }); }
+        if (plans) { const b = await construirePdfPlans({ filtre }); if (b) fichiers.push({ blob: b, nom: `${base}_Plans_${date}.pdf` }); }
+        if (photos && db.photos.some(p => dansPerimetre(p.aid, filtre))) {
+            fichiers.push({ blob: true, dossier: true, remplir: zip => ajouterPhotosAuZip(zip, filtre, 'Photos/') });
+        }
+    } catch (e) {
+        console.error('Export impossible', e);
+        toast('⚠️ Export interrompu : ' + (e.message || e), { duree: 6000 }); return;
+    }
+    if (!fichiers.length) { toast('Rien à exporter pour cette sélection'); return; }
+    const ok = await livrer(fichiers, `${base}_${total ? 'Export_complet' : 'Export'}_${date}.zip`);
+    if (ok) toast(fichiers.length > 1 || fichiers[0].dossier ? `Export prêt : ${fichiers.length} élément(s) réunis dans un ZIP ✓` : 'Export enregistré ✓');
+}
+function exportTotal() { return exporter({ total: true }); }
+function exportDetaille() {
+    const v = id => { const el = $(id); return !!(el && el.checked); };
+    return exporter({ filtre: ($('exp-lot') && $('exp-lot').value) || '', fens: v('exp-fens'), surfs: v('exp-surfs'), plans: v('exp-plans'), photos: v('exp-photos') });
+}
+// Compatibilité avec les tests et habitudes v9 : exports unitaires du dossier complet.
+async function exportExcel() { const b = await construireExcel({}); if (b && await Plateforme.enregistrerFichier(b, `${baseNomExport()}_Tableaux_${horodatage()}.xlsx`)) toast('Fichier Excel enregistré ✓'); }
+async function exportPdfPlans() { const b = await construirePdfPlans({}); if (!b) { toast('Aucun plan à exporter : saisissez des pièces, un calque ou un croquis'); return; } if (await Plateforme.enregistrerFichier(b, `${baseNomExport()}_Plans_${horodatage()}.pdf`)) toast('Dossier de plans PDF enregistré ✓'); }
+async function exportZip() { if (!db.photos.length) { toast('Aucune photo à exporter.'); return; } return exporter({ fens: false, surfs: false, plans: false, photos: true }); }
+function renderExport() {
+    const sel = $('exp-lot');
+    if (sel) { const v = sel.value; sel.innerHTML = '<option value="">Tous les lots</option>' + optionsCibles(); sel.value = [...sel.options].some(o => o.value === v) ? v : ''; }
+    const res = $('exp-resume');
+    if (res) {
+        const nF = db.fens.reduce((s, f) => s + (parseFloat(f.nb) || 1), 0);
+        res.innerHTML = [`🪟 ${nF} fenêtre(s)`, `📐 ${nbPlans()} plan(s)`, `📷 ${db.photos.length} photo(s)`, db.appts.length ? `🚪 ${db.appts.length} lot(s)` : '📋 sans lot'].map(x => `<span>${x}</span>`).join('');
+    }
 }
 
 /* ==========================================================================
-   12. DÉMARRAGE — service worker, statut hors ligne, initialisation
+   13. DÉMARRAGE — service worker, statut hors ligne, initialisation
    ========================================================================== */
 async function majStatutHorsLigne() {
     const el = $('statut-horsligne'); if (!el) return;
@@ -3426,9 +3518,9 @@ async function init() {
         if (migration) { try { await localforage.removeItem(CLE_DB_ANCIENNE); } catch (e) { /* ignoré */ } }
     }
     $('hd-version').textContent = 'v' + APP_VERSION; const av = $('aide-version'); if (av) av.textContent = APP_VERSION;
-    construireNavigation(); brancherUploader(); brancherPlanPieces(); brancherCalque(); peuplerSelects(); chargerFormulaireCopro();
-    renderDocs(); renderCoproPhotos(); renderApptsList(); renderBibliFens(); updateDashboard();
-    if (nbMigres) { sauvegarderLocal(); setTimeout(() => toast(`${nbMigres} libellé(s) mis à jour vers la nomenclature ADN`, { duree: 4000 }), 800); }
+    construireNavigation(); brancherUploader(); brancherPlanPieces(); brancherCalque(); brancherPhotos(); peuplerSelects(); chargerFormulaireCopro();
+    renderLots(); renderBibliFens(); updateDashboard();
+    if (nbMigres) sauvegarderLocal();
     const vueInitiale = location.hash.replace('#', '');
     history.replaceState({ vue: ZONE_PAR_VUE[vueInitiale] ? vueInitiale : 'accueil' }, '', location.pathname + location.search + (ZONE_PAR_VUE[vueInitiale] ? '#' + vueInitiale : ''));
     goTab(ZONE_PAR_VUE[vueInitiale] ? vueInitiale : 'accueil', { historique: false });

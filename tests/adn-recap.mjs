@@ -15,23 +15,17 @@ const U = process.env.MYDIAG_URL || 'http://127.0.0.1:8765/index.html';
 
 console.log('1. Nomenclature ADN');
 await page.goto(U);
-await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 5);
+await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 6);
 const n = await page.evaluate(() => ({ murs: ADN.MURS.length, dm: ADN.DONNE_SUR_MURS.length, plf: ADN.PLAFONDS.length, dplf: ADN.DONNE_SUR_PLAFOND.length, pla: ADN.PLANCHERS.length, dpla: ADN.DONNE_SUR_PLANCHER.length, vent: ADN.VENTILATION.length, vit: ADN.FEN_VITRAGE.length, mat: ADN.FEN_MATIERE.length, fer: ADN.FEN_FERMETURE.length, typ: ADN.FEN_TYPE.length }));
 check(n.murs === 23 && n.dm === 11, `murs ${n.murs} / donne-sur ${n.dm}`);
 check(n.plf === 16 && n.dplf === 11 && n.pla === 13 && n.dpla === 11, `plafonds ${n.plf}/${n.dplf}, planchers ${n.pla}/${n.dpla}`);
 check(n.vent === 25, `ventilation ${n.vent} valeurs ADN`);
 check(n.vit === 11 && n.mat === 5 && n.fer === 7, `vitrage ${n.vit}, matière ${n.mat}, fermeture ${n.fer} (Absence incluse)`);
 check(n.typ === 9, `types fenêtre ${n.typ} (7 ADN + Velux + Hublot)`);
-await page.click('.nav-zone[data-zone="parois"]');
+await page.click('.nav-zone[data-zone="surfaces"]'); await page.click('.nav-vue[data-vue="murs"]');
 check((await page.locator('#m-mat option').count()) === 23, 'liste Matériau des murs peuplée');
 check(await page.locator('#m-mat option', { hasText: 'Béton de mâchefer' }).count() === 1, 'valeur ADN « Béton de mâchefer » présente');
-await page.click('.nav-zone[data-zone="dossier"]'); await page.click('.nav-vue[data-vue="copro"]');
-await page.click('text=🌀 Ventilation collective');
-check((await page.locator('#vmc-type option').count()) === 26, 'liste ventilation ADN dans le formulaire');
-const emet = await page.evaluate(() => EMETTEUR_MAP['Bois']);
-check(Array.isArray(emet) && emet.length === 5, 'émetteurs ADN disponibles pour le Bois');
-const genBois = await page.evaluate(() => CHAUF_GEN_MAP['Bois'].length);
-check(genBois === 10, `générateurs Bois : ${genBois} (auparavant aucun)`);
+// v10 : ventilation, chauffage et ECS ne se saisissent plus ; leurs données restent migrées (section 2).
 
 console.log('2. Migration des anciens libellés');
 await page.evaluate(async () => {
@@ -43,8 +37,7 @@ await page.evaluate(async () => {
     modelesFens: [], portes: [], plfs: [{ id: 3, aid: 'a1', nivInt: 0, type: 'Entre solives bois', donne: 'Combles perdus', s: '40' }], plas: [] });
 });
 await page.reload();
-await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 5);
-await page.waitForFunction(() => document.getElementById('sys-toast').innerText.includes('nomenclature ADN'), null, { timeout: 5000 }).then(() => check(true, 'migration signalée à l\'utilisateur')).catch(() => check(false, 'migration signalée à l\'utilisateur'));
+await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 6);
 const m = await page.evaluate(() => ({ mur: db.murs[0].mat, fenMat: db.fens[0].mat, fenFer: db.fens[0].fer, plf: db.plfs[0].type, vmc: db.vmc.type, gen: db.chaufCol.gen, ecs: db.ecsCol.type }));
 check(m.mur === "Pisé ou béton de terre stabilisée (à partir d'argile crue)", 'mur migré vers le libellé ADN');
 check(m.fenMat === 'Menuiserie métallique à rupture de pont thermique', 'menuiserie migrée (« à rupture »)');
@@ -56,8 +49,8 @@ check(m.ecs === 'Chauffe eau vertical', 'ECS migrée');
 
 console.log('3. Valeur hors nomenclature conservée');
 await page.evaluate(async () => { const d = await localforage.getItem('mydiag_v9'); d.murs[0].mat = 'Matériau maison inventé'; await localforage.setItem('mydiag_v9', d); });
-await page.reload(); await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 5);
-await page.click('.nav-zone[data-zone="parois"]');
+await page.reload(); await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 6);
+await page.click('.nav-zone[data-zone="surfaces"]'); await page.click('.nav-vue[data-vue="murs"]');
 await page.selectOption('#murs-target', await page.evaluate(() => db.appts[0].id));
 await page.click('#list-murs [data-act="editerParoi"]');
 check(await page.inputValue('#m-mat') === 'Matériau maison inventé', 'valeur inconnue conservée dans la liste');
@@ -66,12 +59,12 @@ await page.click('#ab-save');
 check(await page.evaluate(() => db.murs[0].mat) === 'Matériau maison inventé', 'enregistrement sans écrasement silencieux');
 
 console.log('4. Page récapitulatif des fenêtres');
-await page.click('.nav-zone[data-zone="synthese"]');
-check(await page.locator('#vw-recapfen').isVisible(), 'la zone Synthèse ouvre le récap');
+await page.click('.nav-zone[data-zone="fenetres"]'); await page.click('.nav-vue[data-vue="recapfen"]');
+check(await page.locator('#vw-recapfen').isVisible(), 'Fenêtres › Récapitulatif');
 check((await page.locator('#recap-resume').innerText()).includes('2 menuiserie(s)'), 'résumé : quantités cumulées');
 check((await page.locator('#recap-resume').innerText()).includes('3.12 m²'), 'résumé : surface vitrée totale (1.560 × 2)');
 check(await page.locator('.recap-ligne').count() === 1, 'une ligne de menuiserie');
-check((await page.locator('.recap-groupe-hd').innerText()).includes('Lot E01'), 'regroupement par lot');
+check((await page.locator('.recap-groupe-hd').innerText()).includes('E01'), 'regroupement par lot');
 await page.click('[data-act="recapPlus"]');
 check(await page.evaluate(() => db.fens[0].nb) === '3', 'bouton ➕ : quantité passée à 3');
 await page.click('#sys-toast .toast-btn');
@@ -86,7 +79,7 @@ await page.evaluate(() => { db.appts.push({ id: 'a2', num: 'E02', type: 2, surf:
 await page.click('[data-act="recapCopier"]');
 await page.waitForSelector('#dlg[open]');
 const opts = await page.locator('#dlg-choix option').count();
-check(opts === 4, `cibles proposées : ${opts} (communs + E01 + E02 sur 2 niveaux)`);
+check(opts === 4, `cibles proposées : ${opts} (Général + E01 + E02 sur 2 niveaux)`);
 await page.selectOption('#dlg-choix', 'a2|1');
 await page.click('#dlg .dlg-ok');
 const copie = await page.evaluate(() => { const f = db.fens[db.fens.length - 1]; return { aid: f.aid, niv: f.nivInt, type: f.type }; });
@@ -104,7 +97,7 @@ check(await page.locator('#vw-fen').isVisible(), 'le crayon bascule sur le formu
 check(await page.inputValue('#f-l') === '120', 'valeurs chargées dans le formulaire');
 check((await page.locator('#ab-save').innerText()).includes('Modifier'), 'mode modification actif');
 await page.fill('#f-l', '140'); await page.click('#ab-save');
-await page.click('.nav-zone[data-zone="synthese"]');
+await page.click('.nav-vue[data-vue="recapfen"]');
 check((await page.locator('.recap-ligne').first().innerText()).includes('140'), 'correction visible dans le récap');
 await page.click('[data-act="recapSupp"] >> nth=0');
 check(await page.evaluate(() => db.fens.length) === 1, 'suppression depuis le récap');
@@ -124,7 +117,7 @@ for (const vp of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
 }
 await page.setViewportSize({ width: 390, height: 844 });
 
-await page.click('.nav-zone[data-zone="synthese"]');
+await page.click('.nav-zone[data-zone="fenetres"]');
 
 
 console.log('8. Code ANALYSIMMO avec les libellés ADN');

@@ -22,7 +22,7 @@ const U = process.env.MYDIAG_URL || 'http://127.0.0.1:8765/index.html';
 const sauvegardeEcrite = () => page.waitForFunction(() => !saveEnAttente && !saveTimer, null, { timeout: 5000 });
 
 await page.goto(U);
-await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 5);
+await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 6);
 await page.evaluate(async () => {
   await localforage.setItem('mydiag_v9', { copro: { ref: '2024-77', nom: 'Résidence Les Tilleuls', adresse: '12 rue des Lilas', cp: '75011', ville: 'Paris', annee: '1972' },
     docs: [], vmc: {}, chaufCol: {}, ecsCol: {}, chaufs: [], ecss: [], modelesFens: [], plfs: [], plas: [], calques: {},
@@ -35,10 +35,10 @@ await page.evaluate(async () => {
     portes: [{ id: 21, aid: 'a1', nivInt: 0, type: 'Porte opaque pleine', mat: 'Bois', donne: 'Circulations communes', iso: 'Non isolée / Inconnue', sas: 'Non', l: '0.9', h: '2.1' }] });
 });
 await page.reload();
-await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 5);
+await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 6);
 
 console.log('1. Association d\'une fenêtre à un mur');
-await page.click('.nav-zone[data-zone="parois"]'); await page.click('.nav-vue[data-vue="fen"]');
+await page.click('.nav-zone[data-zone="fenetres"]'); await page.click('.nav-vue[data-vue="fen"]');
 await page.selectOption('#fen-target', 'a1');
 await page.waitForTimeout(200);
 check(await page.locator('#f-mur').isVisible(), 'champ « Mur percé » présent');
@@ -63,21 +63,13 @@ const alerte = await page.locator('#sys-toast').innerText();
 check(alerte.includes('totalisent') && alerte.includes('12.50'), `percement impossible signalé : ${alerte.slice(0, 90)}`);
 await page.evaluate(() => { db.fens = db.fens.filter(f => f.id !== 12); sauvegarderLocal(); renderElementsList('fen'); });
 
-console.log('3. Association d\'une porte à un mur');
-await page.click('.nav-vue[data-vue="portes"]');
-await page.selectOption('#por-target', 'a1');
-await page.waitForTimeout(200);
-check(await page.locator('#po-mur').isVisible(), 'champ « Mur percé » sur les portes');
-await page.click('#list-portes [data-act="editerParoi"]');
-await page.waitForTimeout(200);
-await page.selectOption('#po-mur', '102');
-await page.click('#ab-save');
-await page.waitForTimeout(300);
-check(await page.evaluate(() => db.portes[0].murId) === '102', 'mur enregistré sur la porte');
-check((await page.locator('#list-portes .item-row').innerText()).includes('Mur Est'), 'mur rappelé dans la liste des portes');
+console.log('3. Porte d\'un dossier v9 associée à un mur');
+// v10 : les portes ne se saisissent plus, mais celles des anciens dossiers restent gérées.
+await page.evaluate(() => { db.portes[0].murId = '102'; sauvegarderLocal(); });
+check(await page.evaluate(() => murDe(db.portes[0]).id) === 102, 'mur retrouvé pour la porte');
 
 console.log('4. Gommettes : fenêtres et portes');
-await page.click('.nav-zone[data-zone="dossier"]'); await page.click('.nav-vue[data-vue="pieces"]');
+await page.click('.nav-zone[data-zone="plans"]'); await page.click('.nav-vue[data-vue="pieces"]');
 await page.selectOption('#pie-target', 'a1');
 await page.waitForTimeout(300);
 await page.click('#plan-btn-gom');
@@ -145,13 +137,13 @@ await page.waitForTimeout(300);
 check(await page.evaluate(() => db.fens[0].pieceId) === 1, 'retour dans le Séjour');
 check((await page.locator('#list-pieces').innerText()).includes('1.56 m²'), 'surface vitrée affichée sur la pièce');
 // Choix manuel dans le formulaire
-await page.click('.nav-zone[data-zone="parois"]'); await page.click('.nav-vue[data-vue="fen"]');
+await page.click('.nav-zone[data-zone="fenetres"]'); await page.click('.nav-vue[data-vue="fen"]');
 await page.selectOption('#fen-target', 'a1');
 await page.waitForTimeout(200);
 const optsPiece = await page.locator('#f-piece option').allInnerTexts();
 check(optsPiece.length === 3 && optsPiece[1].includes('Séjour') && optsPiece[1].includes('20.0 m²'), `pièces proposées : ${optsPiece[1]}`);
 check((await page.locator('#list-fens .item-row').innerText()).includes('Séjour'), 'pièce rappelée dans la liste des fenêtres');
-await page.click('.nav-zone[data-zone="dossier"]'); await page.click('.nav-vue[data-vue="pieces"]');
+await page.click('.nav-zone[data-zone="plans"]'); await page.click('.nav-vue[data-vue="pieces"]');
 await page.selectOption('#pie-target', 'a1');
 await page.waitForTimeout(300);
 
@@ -188,13 +180,13 @@ check(await page.evaluate(() => cal.mode) === 'gommettes', 'l\'état du calque e
 
 console.log('6. Export PDF du dossier de plans');
 await sauvegardeEcrite();
-await page.click('.nav-zone[data-zone="plus"]'); await page.click('.nav-vue[data-vue="export"]');
-check(await page.locator('text=Dossier de plans (PDF)').isVisible(), 'bouton d\'export PDF présent');
+await page.click('.nav-zone[data-zone="export"]'); await page.click('.nav-vue[data-vue="export"]');
+check(await page.locator('text=Tout exporter').isVisible(), 'bouton d\'export présent');
 check(await page.evaluate(() => typeof window.jspdf === 'undefined'), 'jsPDF non chargé tant qu\'il ne sert pas');
-const [dl] = await Promise.all([page.waitForEvent('download'), page.click('text=Dossier de plans (PDF)')]);
+const [dl] = await Promise.all([page.waitForEvent('download'), page.evaluate(() => { exportPdfPlans(); })]);
 const chemin = fs.mkdtempSync(path.join(os.tmpdir(), 'mydiag-')) + '/plans.pdf';
 await dl.saveAs(chemin);
-check(dl.suggestedFilename().startsWith('Plans_MyDiag_2024-77'), `nom du fichier : ${dl.suggestedFilename()}`);
+check(dl.suggestedFilename().startsWith('Residence_Les_Tilleuls_Plans_'), `nom du fichier : ${dl.suggestedFilename()}`);
 check(await page.evaluate(() => typeof window.jspdf !== 'undefined'), 'jsPDF chargé à la demande');
 const taille = fs.statSync(chemin).size;
 check(taille > 8000, `PDF non vide (${Math.round(taille / 1024)} Ko)`);
@@ -230,9 +222,9 @@ check(!!pageCalque, 'une page porte le plan décalqué');
 check(pageCalque.includes('Cotes relevées') && pageCalque.includes('Façade nord') && pageCalque.includes('12.45 m'), 'les cotes relevées figurent au PDF');
 check(pageCalque.includes('Échelle') && pageCalque.includes('façade sud au télémètre'), 'l\'origine de l\'échelle est rappelée');
 check(pageCalque.includes('F1'), 'la gommette du calque est reprise dans la légende');
-const pagePlan = contenu.pages.find(p => p.includes('Plan des pièces relevées')) || '';
+const pagePlan = contenu.pages.find(p => p.includes('Plan par pièces assemblées')) || '';
 check(!!pagePlan, 'une page porte le plan des pièces');
-check(pagePlan.includes('Lot E01'), 'lot identifié sur la page');
+check(pagePlan.includes('E01'), 'lot identifié sur la page');
 check(pagePlan.includes('F1') && pagePlan.includes('Fenêtre'), 'la fenêtre figure dans la légende');
 check(pagePlan.includes('P1') && pagePlan.includes('Porte'), 'la porte figure dans la légende');
 check(pagePlan.includes('Nord') && pagePlan.includes('5×2.5 m'), 'le mur associé à la fenêtre est repris');

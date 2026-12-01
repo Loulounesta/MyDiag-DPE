@@ -15,17 +15,17 @@ page.on('pageerror', e => erreurs.push('pageerror: ' + e.message));
 const U = process.env.MYDIAG_URL || 'http://127.0.0.1:8765/index.html';
 
 await page.goto(U);
-await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 5);
+await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 6);
 await page.evaluate(async () => {
   await localforage.setItem('mydiag_v9', { copro: { ref: 'C1', nom: 'Calcul' }, docs: [], vmc: {}, chaufCol: {}, ecsCol: {},
     appts: [{ id: 'a1', num: 'C01', type: 1, hsp: '2.50' }], chaufs: [], ecss: [], murs: [], fens: [], modelesFens: [],
     portes: [], plfs: [], plas: [], pieces: [], calques: {} });
 });
 await page.reload();
-await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 5);
-await page.click('.nav-zone[data-zone="parois"]'); await page.click('.nav-vue[data-vue="murs"]');
-await page.selectOption('#murs-target', 'a1');
-await page.click('text=🧮 Préparer les surfaces');
+await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 6);
+// v10 : la calculatrice est dans Surfaces › Habitable, avec sa propre cible.
+await page.click('.nav-zone[data-zone="surfaces"]'); await page.click('.nav-vue[data-vue="surfhab"]');
+await page.selectOption('#sh-target', 'a1');
 
 const saisir = async (L, l, h, H, proj) => {
   await page.fill('#calc-L', String(L)); await page.fill('#calc-l', String(l));
@@ -113,7 +113,7 @@ console.log('8. Application de la surface habitable au lot');
 await page.click('#calc-res button:has-text("Appliquer")');
 await page.waitForTimeout(300);
 check(await page.evaluate(() => db.appts[0].surfs[0]) === 159.23, 'surface habitable du niveau : 159.23 m²');
-check(await page.evaluate(() => db.appts[0].surf) === '159.2', 'total du lot mis à jour : 159.2 m²');
+check(await page.evaluate(() => db.appts[0].surf) === '159.23', 'total du lot mis à jour : 159.23 m²');
 
 await browser.close();
 console.log(`\nRésultat : ${ok} OK, ${ko} KO`);

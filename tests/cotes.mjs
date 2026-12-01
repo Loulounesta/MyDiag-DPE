@@ -17,15 +17,15 @@ page.on('pageerror', e => erreurs.push('pageerror: ' + e.message));
 const U = process.env.MYDIAG_URL || 'http://127.0.0.1:8765/index.html';
 
 await page.goto(U);
-await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 5);
+await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 6);
 await page.evaluate(async () => {
   await localforage.setItem('mydiag_v9', { copro: { ref: 'C1', nom: 'Cotes' }, docs: [], vmc: {}, chaufCol: {}, ecsCol: {},
     appts: [{ id: 'a1', num: 'E01', type: 1, hsp: '2.50' }, { id: 'a2', num: 'E02', type: 1, hsp: '2.50' }],
     chaufs: [], ecss: [], murs: [], fens: [], modelesFens: [], portes: [], plfs: [], plas: [], pieces: [], calques: {} });
 });
 await page.reload();
-await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 5);
-await page.click('.nav-zone[data-zone="dossier"]');
+await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 6);
+await page.click('.nav-zone[data-zone="plans"]');
 await page.click('.nav-vue[data-vue="calque"]');
 await page.selectOption('#cal-target', 'a1');
 
@@ -96,15 +96,15 @@ check(await page.locator('#cal-btn-surface').isHidden(), 'pas de surface sans co
 check(await page.locator('#cal-btn-murs').isHidden(), 'pas de murs sans contour fermé');
 
 console.log('4. Enregistrement du plan coté');
-await page.click('text=💾 Enregistrer le plan coté');
+await page.click('#cal-actions >> text=Enregistrer le plan');
 await page.waitForTimeout(500);
 check(await page.evaluate(() => db.docs.some(d => d.name.startsWith('Calque_E01'))), 'plan coté enregistré dans les documents');
 check(await page.evaluate(() => !!(db.appts[0].plans && db.appts[0].plans[0])), 'plan rattaché au lot');
 
 console.log('5. Persistance de l\'échelle et des cotes');
 await page.reload();
-await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 5);
-await page.click('.nav-zone[data-zone="dossier"]'); await page.click('.nav-vue[data-vue="calque"]');
+await page.waitForFunction(() => document.querySelectorAll('.nav-zone').length === 6);
+await page.click('.nav-zone[data-zone="plans"]'); await page.click('.nav-vue[data-vue="calque"]');
 await page.selectOption('#cal-target', 'a1');
 await page.waitForFunction(() => cal.img !== null, null, { timeout: 15000 });
 check(await page.evaluate(() => cal.echelle > 0), 'échelle retrouvée après rechargement');
@@ -120,7 +120,7 @@ check(await page.locator('#cal-vide').isVisible(), 'invite affichée pour le nou
 await page.click('#cal-vide button:has-text("Reprendre")');
 await page.waitForSelector('#dlg[open]');
 const opts = await page.locator('#dlg-choix option').allInnerTexts();
-check(opts.length === 1 && opts[0].includes('lot E01'), `plan proposé : ${opts[0]}`);
+check(opts.length === 1 && opts[0].includes('Plan de E01'), `plan proposé : ${opts[0]}`);
 check(opts[0].includes('façade sud au télémètre'), 'la référence de calibrage est rappelée dans le choix');
 await page.click('#dlg .dlg-ok');
 await page.waitForFunction(() => cal.img !== null, null, { timeout: 15000 });
@@ -146,11 +146,11 @@ await page.click('[data-act="suppMesure"]');
 check(await page.evaluate(() => cal.mesures.length) === 0, 'cote supprimée');
 await page.click('#sys-toast .toast-btn');
 check(await page.evaluate(() => cal.mesures.length) === 1, 'suppression annulable');
-await page.click('.nav-zone[data-zone="plus"]'); await page.click('.nav-vue[data-vue="export"]');
-const [dl] = await Promise.all([page.waitForEvent('download'), page.click('text=Export Excel')]);
+await page.click('.nav-zone[data-zone="export"]'); await page.click('.nav-vue[data-vue="export"]');
+const [dl] = await Promise.all([page.waitForEvent('download'), page.evaluate(() => { exportExcel(); })]);
 check(dl.suggestedFilename().endsWith('.xlsx'), 'export Excel généré');
 
-await page.click('.nav-zone[data-zone="dossier"]'); await page.click('.nav-vue[data-vue="calque"]');
+await page.click('.nav-zone[data-zone="plans"]'); await page.click('.nav-vue[data-vue="calque"]');
 await page.selectOption('#cal-target', 'a1');
 await page.waitForTimeout(1200);
 
