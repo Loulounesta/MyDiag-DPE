@@ -3016,8 +3016,19 @@ async function restaurerBackup(texte) {
     if (!await Dialogue.confirmer({ titre: 'Restaurer ce backup ?', message: `📁 ${nomProjet} — ${data.appts.length} lot(s), ${(data.fens || []).length} fenêtre(s), ${(data.photos || []).length} photo(s)${dateInfo}\n\n⚠️ Les données actuellement sur cet appareil seront remplacées.`, ok: 'Restaurer', danger: true })) return;
     delete data._meta;
     clearTimeout(saveTimer); saveTimer = null; saveEnAttente = false;
-    await Medias.vider(); db = data; normaliserDb(); await Medias.externaliser();
-    await localforage.setItem(CLE_DB, db); location.reload();
+    // Capturer les IDs des médias actuels avant tout changement.
+    // On écrit d'abord les nouvelles données, puis on supprime les anciens médias
+    // seulement après succès complet : une interruption préserve l'état précédent.
+    const anciensIds = new Set(Medias.cache.keys());
+    db = data; normaliserDb(); await Medias.externaliser();
+    await localforage.setItem(CLE_DB, db);
+    // Ne supprimer que les anciens IDs absents de la nouvelle base
+    // (évite d'effacer un ID partagé si le JSON importé en contenait déjà).
+    const nouvellesRefs = Medias.references();
+    for (const id of anciensIds) {
+        if (!nouvellesRefs.has(id)) await Medias.supprimer(id);
+    }
+    location.reload();
 }
 function genererCodeFen(f) {
     const contient = (v, ...mots) => { const t = String(v || '').toLowerCase(); return mots.some(m => t.includes(m.toLowerCase())); };
